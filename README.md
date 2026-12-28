@@ -249,7 +249,7 @@ favolotto -config config.json
 
 With `"development": true` the hardware is not initialized, so the backend runs on any PC (you still need `mpg321` or `mpg123`). The LED colors are printed in the log and you can send commands from the terminal: `p` pause, `r` resume, `s` stop, `v` volume, `1`-`7` LED color.
 
-`make run` starts the backend in development mode; `docker compose up` starts backend and frontend.
+`make run` starts the backend in development mode; see `frontend/README.md` for the frontend.
 
 #### HTTP API
 
