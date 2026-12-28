@@ -5,3 +5,4 @@ credentials.h
 # frontend build, embedded in the binary (web/dist/.gitkeep keeps the embed pattern valid)
 /web/dist/*
 !/web/dist/.gitkeep
+/store
