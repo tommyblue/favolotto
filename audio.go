@@ -1,10 +1,8 @@
 package favolotto
 
 import (
-	"bufio"
 	"context"
 	"fmt"
-	"io"
 	"log"
 	"os"
 	"os/exec"
@@ -13,17 +11,6 @@ import (
 
 	"github.com/tommyblue/favolotto/internal/colors"
 )
-
-type Audio struct {
-	in       <-chan string
-	ctrl     <-chan string
-	ledColor chan<- colors.Color
-
-	cmd         string
-	currentFile string
-	currentCmd  *exec.Cmd
-	volume      int
-}
 
 // List of the possible control commands
 var (
@@ -35,177 +22,158 @@ var (
 
 var volumes = []int{20, 60, 100}
 
-var players = []string{"mpg321", "mpg123"}
+// mpgPlayers are tried in order when no player command is configured.
+var mpgPlayers = []string{"mpg321", "mpg123"}
 
-func NewAudio(in <-chan string, ctrl <-chan string, ledColor chan<- colors.Color) (*Audio, error) {
-	for _, cmd := range players {
-		if _, err := exec.LookPath(cmd); err == nil {
-			return &Audio{
-				in:       in,
-				ctrl:     ctrl,
-				ledColor: ledColor,
-				cmd:      cmd,
-				volume:   100,
-			}, nil
+// playerEvent is a playback status change reported by a player.
+type playerEvent int
+
+const (
+	evStopped playerEvent = iota
+	evPaused
+	evResumed
+	evFinished
+)
+
+// player plays one file at a time. Status changes are reported on the
+// events channel given to its constructor.
+type player interface {
+	load(file string, volume int) error
+	togglePause()
+	stop()
+	setVolume(volume int)
+	close()
+}
+
+type Audio struct {
+	in       <-chan string
+	ctrl     <-chan string
+	ledColor chan<- colors.Color
+
+	player      player
+	events      chan playerEvent
+	currentFile string
+	volume      int
+}
+
+// NewAudio starts the audio player. With an empty playerCmd it uses mpg321 or
+// mpg123 in remote control mode; otherwise playerCmd is a command line (e.g.
+// "ffplay -nodisp -autoexit") run with the file to play as last argument.
+func NewAudio(playerCmd string, in <-chan string, ctrl <-chan string, ledColor chan<- colors.Color) (*Audio, error) {
+	a := &Audio{
+		in:       in,
+		ctrl:     ctrl,
+		ledColor: ledColor,
+		events:   make(chan playerEvent, 16),
+		volume:   100,
+	}
+
+	var err error
+	if args := strings.Fields(playerCmd); len(args) > 0 {
+		a.player, err = newCmdPlayer(args, a.events)
+	} else {
+		a.player, err = newMpgPlayer(a.events)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
+func newMpgPlayer(events chan<- playerEvent) (player, error) {
+	for _, name := range mpgPlayers {
+		if _, err := exec.LookPath(name); err == nil {
+			return startMpgPlayer(name, events)
 		}
 	}
-	return nil, fmt.Errorf("no audio player found among %v", players)
+	return nil, fmt.Errorf("no audio player found among %v", mpgPlayers)
 }
 
 func (a *Audio) Run(ctx context.Context) {
-	stdin := a.setup()
 	for {
 		select {
 		case <-ctx.Done():
-			a.cleanup()
+			a.player.close()
 			log.Println("Audio context done")
 			return
+		case ev := <-a.events:
+			a.onEvent(ev)
 		case fname := <-a.in:
-			// if the same file is requested, do nothing
-			// TODO: if the file is the same but the audio is paused, resume it
-			if a.currentFile == fname {
-				log.Println("Same audio file requested")
-				break
-			}
-			log.Println("Audio file requested: ", fname)
-
-			// check if the file exists
-			if _, err := os.Stat(fname); os.IsNotExist(err) {
-				log.Printf("File %s does not exist", fname)
-				a.ledColor <- colors.Red
-				go func() {
-					time.Sleep(2 * time.Second)
-					a.ledColor <- colors.Black
-				}()
-				continue
-			}
-
-			a.currentFile = fname
-
-			fmt.Fprintf(stdin, "LOAD %s\n", fname)
-			fmt.Fprintf(stdin, "GAIN %d\n", a.volume)
-			a.ledColor <- colors.Green
+			a.play(fname)
 		case ctrlCmd := <-a.ctrl:
-			switch ctrlCmd {
-			case Pause, Resume:
-				// mpg123 PAUSE toggles; the LED is updated on the @P status
-				fmt.Fprintln(stdin, "PAUSE")
-			case Stop:
-				fmt.Fprintln(stdin, "STOP")
-				a.currentFile = ""
-				a.ledColor <- colors.Blue
-			case Volume:
-				// find the next volume
-				for i, v := range volumes {
-					if v == a.volume {
-						a.volume = volumes[(i+1)%len(volumes)]
-						break
-					}
-				}
-				log.Printf("Volume set to %d", a.volume)
-				fmt.Fprintf(stdin, "GAIN %d\n", a.volume)
-			default:
-				log.Println("Unknown control command:", ctrlCmd)
-			}
+			a.control(ctrlCmd)
 		}
 	}
 }
 
-func (a *Audio) cleanup() {
-	if a.currentCmd == nil {
+func (a *Audio) onEvent(ev playerEvent) {
+	switch ev {
+	case evStopped:
+		log.Println("Audio stopped")
+		a.ledColor <- colors.Black
+	case evPaused:
+		log.Println("Audio paused")
+		a.ledColor <- colors.Blue
+	case evResumed:
+		log.Println("Audio resumed")
+		a.ledColor <- colors.Green
+	case evFinished:
+		log.Println("Audio finished")
+		a.currentFile = ""
+		a.ledColor <- colors.Black
+	}
+}
+
+func (a *Audio) play(fname string) {
+	// TODO: if the file is the same but the audio is paused, resume it
+	if a.currentFile == fname {
+		log.Println("Same audio file requested")
 		return
 	}
-	a.currentCmd.Process.Kill()
-	a.currentCmd = nil
+	log.Println("Audio file requested: ", fname)
+
+	if _, err := os.Stat(fname); err != nil {
+		log.Printf("File %s not available: %v", fname, err)
+		a.flash(colors.Red)
+		return
+	}
+
+	if err := a.player.load(fname, a.volume); err != nil {
+		log.Printf("Unable to play %s: %v", fname, err)
+		a.flash(colors.Red)
+		return
+	}
+	a.currentFile = fname
+	a.ledColor <- colors.Green
 }
 
-func (a *Audio) setup() io.WriteCloser {
-	a.currentCmd = exec.Command(a.cmd, "-R", "control")
-	stdin, err := a.currentCmd.StdinPipe()
-	if err != nil {
-		log.Println("error opening stdin:", err)
-		return nil
-	}
-	stdout, err := a.currentCmd.StdoutPipe()
-	if err != nil {
-		log.Println("error opening stdout:", err)
-		return nil
-	}
-
-	if err := a.currentCmd.Start(); err != nil {
-		log.Printf("error starting %s: %v", a.cmd, err)
-		return nil
-	}
-
-	/* Read command output
-	Specs from /usr/share/doc/mpg321/README.remote:
-
-	@R MPG123
-	mpg123 tagline. Output at startup.
-
-	@I mp3-filename
-	Prints out the filename of the mp3 file, minus the extension, or its ID3
-	informations if available, in the form <title> <artist> <album>
-	<year> <comment> <genre>.
-	Happens after an mp3 file has been loaded.
-
-	@S <a> <b> <c> <d> <e> <f> <g> <h> <i> <j> <k> <l>
-	Outputs information about the mp3 file after loading.
-	<a>: version of the mp3 file. Currently always 1.0 with madlib, but don't
-		depend on it, particularly if you intend portability to mpg123 as well.
-		Float/string.
-	<b>: layer: 1, 2, or 3. Integer.
-	<c>: Samplerate. Integer.
-	<d>: Mode string. String.
-	<e>: Mode extension. Integer.
-	<f>: Bytes per frame (estimate, particularly if the stream is VBR). Integer.
-	<g>: Number of channels (1 or 2, usually). Integer.
-	<h>: Is stream copyrighted? (1 or 0). Integer.
-	<i>: Is stream CRC protected? (1 or 0). Integer.
-	<j>: Emphasis. Integer.
-	<k>: Bitrate, in kbps. (i.e., 128.) Integer.
-	<l>: Extension. Integer.
-
-	@F <current-frame> <frames-remaining> <current-time> <time-remaining>
-	Frame decoding status updates (once per frame).
-	Current-frame and frames-remaining are integers; current-time and
-	time-remaining floating point numbers with two decimal places.
-
-	@P {0, 1, 2, 3}
-	Stop/pause status.
-	0 - Playing has stopped. When 'STOP' is entered, or the mp3 file is finished.
-	1 - Playing is paused. Enter 'PAUSE' or 'P' to continue.
-	2 - Playing has begun again.
-	3 - Song has ended.
-
-	@E <message>
-	Unknown command or missing parameter.
-	*/
-	go func() {
-		scanner := bufio.NewScanner(stdout)
-		for scanner.Scan() {
-			out := scanner.Text()
-			// read first 2 characters for command
-			switch out[:2] {
-			case "@P":
-				switch strings.TrimSpace(out[2:]) {
-				case "0":
-					log.Println("Audio stopped")
-					a.ledColor <- colors.Black
-				case "1":
-					log.Println("Audio paused")
-					a.ledColor <- colors.Blue
-				case "2":
-					log.Println("Audio resumed")
-					a.ledColor <- colors.Green
-				case "3":
-					log.Println("Audio finished")
-					a.currentFile = ""
-					a.ledColor <- colors.Black
-				}
+func (a *Audio) control(cmd string) {
+	switch cmd {
+	case Pause, Resume:
+		// pause toggles; the LED is updated on the player event
+		a.player.togglePause()
+	case Stop:
+		a.player.stop()
+		a.currentFile = ""
+	case Volume:
+		for i, v := range volumes {
+			if v == a.volume {
+				a.volume = volumes[(i+1)%len(volumes)]
+				break
 			}
 		}
-	}()
+		log.Printf("Volume set to %d", a.volume)
+		a.player.setVolume(a.volume)
+	default:
+		log.Println("Unknown control command:", cmd)
+	}
+}
 
-	return stdin
+// flash shows color for 2 seconds.
+func (a *Audio) flash(color colors.Color) {
+	a.ledColor <- color
+	go func() {
+		time.Sleep(2 * time.Second)
+		a.ledColor <- colors.Black
+	}()
 }

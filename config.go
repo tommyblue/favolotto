@@ -23,6 +23,14 @@ func (c Config) Log() {
 	p("port", c.Port)
 	p("store", c.Store)
 	p("development", c.Development)
+	switch {
+	case !c.Development:
+		p("dev_player", "(not used outside development mode)")
+	case c.DevPlayer == "":
+		p("dev_player", "(none: mpg321/mpg123)")
+	default:
+		p("dev_player", c.DevPlayer)
+	}
 
 	drivers := slices.Sorted(maps.Keys(nfcDrivers))
 	p("nfc_driver", fmt.Sprintf("%s (compiled in: %s)", c.NfcDriver, orNone(strings.Join(drivers, ", "))))

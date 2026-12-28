@@ -14,15 +14,18 @@ import (
 )
 
 type Config struct {
-	Host        string   `json:"host"`
-	Port        int      `json:"port"`
-	Store       string   `json:"store"`
-	Development bool     `json:"development"`
-	BtnPins     []string `json:"btn_pins"`
-	BtnFn       []string `json:"btn_fn"`
-	NfcDriver   string   `json:"nfc_driver"`
-	NfcReset    string   `json:"nfc_reset"`
-	NfcIsp      string   `json:"nfc_isp"`
+	Host        string `json:"host"`
+	Port        int    `json:"port"`
+	Store       string `json:"store"`
+	Development bool   `json:"development"`
+	// Audio player used in development mode: command line, the file to play
+	// is added as last argument. Empty: mpg321/mpg123 as on the Rpi.
+	DevPlayer string   `json:"dev_player"`
+	BtnPins   []string `json:"btn_pins"`
+	BtnFn     []string `json:"btn_fn"`
+	NfcDriver string   `json:"nfc_driver"`
+	NfcReset  string   `json:"nfc_reset"`
+	NfcIsp    string   `json:"nfc_isp"`
 	// Serial port of the reader, used only by the "serial" NFC driver
 	NfcSerial nfc_serial.Config `json:"nfc_serial"`
 }
@@ -61,10 +64,15 @@ func (f *Favolotto) Run(ctx context.Context) error {
 	ctrl := make(chan string)           // control commands
 	ledColor := make(chan colors.Color) // LED colors
 
+	playerCmd := "" // mpg321/mpg123
+	if f.config.Development {
+		playerCmd = f.config.DevPlayer
+	}
+
 	store := must(NewStore(f.config.Store, inNfc, inFname))
 	runners := []runner{
 		store,
-		must(NewAudio(inFname, ctrl, ledColor)),
+		must(NewAudio(playerCmd, inFname, ctrl, ledColor)),
 		NewHTTPServer(f.config.Host, f.config.Port, store),
 	}
 
@@ -76,6 +84,10 @@ func (f *Favolotto) Run(ctx context.Context) error {
 			runnerFunc(func(ctx context.Context) { ignoreResets(ctx, rstNfc) }),
 			// The reader is optional: e.g. a fake serial port (script/fake_serial).
 			runnerFunc(func(ctx context.Context) {
+				if f.config.NfcDriver == "" {
+					log.Println("No NFC driver configured, use the console 't <id>'")
+					return
+				}
 				nfc, err := NewNFC(f.config, inNfc, rstNfc)
 				if err != nil {
 					log.Printf("NFC reader not available, use the console 't <id>': %v", err)

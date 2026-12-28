@@ -245,6 +245,7 @@ Copy `config.example.json` and edit it:
 | `host`/`port` | Address of the web interface and API (use port 80 on the Rpi to open it as `http://favolotto.local`) |
 | `store`       | Folder with the mp3 files and `metadata.json` (created if missing)          |
 | `development` | `true` disables GPIO, LED and buttons; the NFC reader becomes optional, see below |
+| `dev_player`  | Only in development mode: command used to play the songs, the file is added as last argument (e.g. `ffplay -nodisp -autoexit -loglevel quiet`, `mpv --no-video`). Empty: `mpg321`/`mpg123` as on the Rpi |
 | `nfc_driver`  | `pn532` or `serial`; must be compiled in (see build tags)                   |
 | `nfc_serial`  | Serial port of the reader, used only with `"nfc_driver": "serial"`: `port` (default `/dev/ttyS0`), `baud_rate` (115200), `data_bits` (8), `parity` (`none`, `odd`, `even`, `mark`, `space`; default `none`), `stop_bits` (1, 1.5 or 2; default 1). Missing keys take the default |
 | `nfc_reset`   | GPIO connected to the reader reset, empty for none                          |
@@ -262,7 +263,7 @@ favolotto -config config.json
 
 #### Development mode
 
-With `"development": true` GPIO, LED and buttons are not initialized and the NFC reader is optional, so the backend runs on any PC (you still need `mpg321` or `mpg123`). The LED colors are printed in the log and you can send commands from the terminal: `p` pause, `r` resume, `s` stop, `v` volume, `1`-`7` LED color, `t <id>` simulate reading the NFC tag `<id>`.
+With `"development": true` GPIO, LED and buttons are not initialized and the NFC reader is optional, so the backend runs on any PC. Songs are played with `dev_player` if set (pause/resume work through SIGSTOP/SIGCONT, the volume can not be changed), otherwise with `mpg321`/`mpg123`. The LED colors are printed in the log and you can send commands from the terminal: `p` pause, `r` resume, `s` stop, `v` volume, `1`-`7` LED color, `t <id>` simulate reading the NFC tag `<id>`.
 
 `make run` starts the application in development mode at `http://localhost:3000`. The web interface has two pages: *Songs* (upload and delete songs) and *Read tags* (the last tags read; a tag without a song can be associated with one click). To work on the web interface with hot reload, run `make run` and, in another terminal, `make web-dev`: the Vite dev server (`http://localhost:5173`) forwards `/api` to port 3000.
 
