@@ -67,10 +67,9 @@ func (s *Store) Run(ctx context.Context) {
 			}
 			s.lastNfc = nfc
 			s.reads.add(nfc, time.Now())
-			if idx := s.findTag(nfc); idx != -1 {
-				name := s.data[idx].Name
-				log.Printf("NFC tag %s found, playing %s", nfc, name)
-				s.inFname <- filepath.Join(s.storePath, name)
+			if path, ok := s.SongPath(nfc); ok {
+				log.Printf("NFC tag %s found, playing %s", nfc, filepath.Base(path))
+				s.inFname <- path
 			} else {
 				log.Printf("NFC tag %s has no song", nfc)
 			}
@@ -80,6 +79,15 @@ func (s *Store) Run(ctx context.Context) {
 
 func (s *Store) LastNfc() string {
 	return s.lastNfc
+}
+
+// SongPath returns the file of the song associated to nfcTag.
+func (s *Store) SongPath(nfcTag string) (string, bool) {
+	idx := s.findTag(nfcTag)
+	if idx == -1 {
+		return "", false
+	}
+	return filepath.Join(s.storePath, s.data[idx].Name), true
 }
 
 // TagReads returns the last NFC reads, newest first, with the song

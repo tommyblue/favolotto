@@ -17,13 +17,19 @@ type HTTPServer struct {
 	host  string
 	port  int
 	store *Store
+	audio *Audio
+	play  chan<- string // files to play
+	ctrl  chan<- string // control commands
 }
 
-func NewHTTPServer(host string, port int, store *Store) *HTTPServer {
+func NewHTTPServer(host string, port int, store *Store, audio *Audio, play, ctrl chan<- string) *HTTPServer {
 	return &HTTPServer{
 		host:  host,
 		port:  port,
 		store: store,
+		audio: audio,
+		play:  play,
+		ctrl:  ctrl,
 	}
 }
 
@@ -66,6 +72,9 @@ func (s *HTTPServer) apiMux() http.Handler {
 	mux.HandleFunc("GET /tags/current", s.currentTag)
 	mux.HandleFunc("PUT /song", s.putSong)
 	mux.HandleFunc("DELETE /song", s.deleteSong)
+	mux.HandleFunc("GET /player", s.playerStatus)
+	mux.HandleFunc("POST /player/play", s.playSong)
+	mux.HandleFunc("POST /player/{cmd}", s.playerControl)
 	return http.StripPrefix("/api/v1", mux)
 }
 
@@ -90,6 +99,45 @@ func (s *HTTPServer) currentTag(w http.ResponseWriter, r *http.Request) {
 
 func (s *HTTPServer) tagReads(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, s.store.TagReads())
+}
+
+func (s *HTTPServer) playerStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, s.audio.Status())
+}
+
+// send delivers v to the audio player, unless the request is canceled first.
+func send(w http.ResponseWriter, r *http.Request, ch chan<- string, v string) {
+	select {
+	case ch <- v:
+		w.WriteHeader(http.StatusNoContent)
+	case <-r.Context().Done():
+		http.Error(w, "player busy", http.StatusServiceUnavailable)
+	}
+}
+
+func (s *HTTPServer) playSong(w http.ResponseWriter, r *http.Request) {
+	var req tagRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.NfcTag == "" {
+		http.Error(w, "Missing nfc_tag", http.StatusBadRequest)
+		return
+	}
+
+	path, ok := s.store.SongPath(req.NfcTag)
+	if !ok {
+		http.Error(w, "No song for this nfc_tag", http.StatusNotFound)
+		return
+	}
+	send(w, r, s.play, path)
+}
+
+func (s *HTTPServer) playerControl(w http.ResponseWriter, r *http.Request) {
+	cmd := r.PathValue("cmd")
+	switch cmd {
+	case Pause, Resume, Stop, Volume:
+		send(w, r, s.ctrl, cmd)
+	default:
+		http.Error(w, "Unknown command, use pause, resume, stop or volume", http.StatusNotFound)
+	}
 }
 
 func (s *HTTPServer) putSong(w http.ResponseWriter, r *http.Request) {

@@ -28,7 +28,7 @@ func newCmdPlayer(args []string, events chan<- playerEvent) (*cmdPlayer, error) 
 }
 
 func (p *cmdPlayer) load(file string, _ int) error {
-	p.stop()
+	p.kill() // replaced: no stopped event, the new song is playing
 
 	cmd := exec.Command(p.args[0], append(p.args[1:], file)...)
 	if err := cmd.Start(); err != nil {
@@ -77,16 +77,23 @@ func (p *cmdPlayer) togglePause() {
 }
 
 func (p *cmdPlayer) stop() {
+	if p.kill() {
+		p.events <- evStopped
+	}
+}
+
+// kill terminates the current song, if any, and reports whether there was one.
+func (p *cmdPlayer) kill() bool {
 	p.mu.Lock()
 	cmd := p.cur
 	p.cur = nil
 	p.mu.Unlock()
 	if cmd == nil {
-		return
+		return false
 	}
 
 	cmd.Process.Kill() // SIGKILL terminates a paused (SIGSTOP) process too
-	p.events <- evStopped
+	return true
 }
 
 func (p *cmdPlayer) setVolume(int) {

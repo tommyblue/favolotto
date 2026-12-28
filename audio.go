@@ -6,7 +6,9 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tommyblue/favolotto/internal/colors"
@@ -45,15 +47,50 @@ type player interface {
 	close()
 }
 
+// Playback states
+const (
+	StateStopped = "stopped"
+	StatePlaying = "playing"
+	StatePaused  = "paused"
+)
+
+// AudioStatus is the playback status, as shown by the web interface.
+type AudioStatus struct {
+	State  string `json:"state"`
+	Song   string `json:"song"` // file name, empty when stopped
+	Volume int    `json:"volume"`
+}
+
 type Audio struct {
 	in       <-chan string
 	ctrl     <-chan string
 	ledColor chan<- colors.Color
 
-	player      player
-	events      chan playerEvent
+	player player
+	events chan playerEvent
+
+	// written only by Run; mu guards them for Status
+	mu          sync.Mutex
 	currentFile string
+	state       string
 	volume      int
+}
+
+// Status returns the current playback status; safe for concurrent use.
+func (a *Audio) Status() AudioStatus {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	st := AudioStatus{State: a.state, Volume: a.volume}
+	if a.currentFile != "" {
+		st.Song = filepath.Base(a.currentFile)
+	}
+	return st
+}
+
+func (a *Audio) setState(state, file string) {
+	a.mu.Lock()
+	a.state, a.currentFile = state, file
+	a.mu.Unlock()
 }
 
 // NewAudio starts the audio player. With an empty playerCmd it uses mpg321 or
@@ -65,6 +102,7 @@ func NewAudio(playerCmd string, in <-chan string, ctrl <-chan string, ledColor c
 		ctrl:     ctrl,
 		ledColor: ledColor,
 		events:   make(chan playerEvent, 16),
+		state:    StateStopped,
 		volume:   100,
 	}
 
@@ -110,16 +148,19 @@ func (a *Audio) onEvent(ev playerEvent) {
 	switch ev {
 	case evStopped:
 		log.Println("Audio stopped")
+		a.setState(StateStopped, "")
 		a.ledColor <- colors.Black
 	case evPaused:
 		log.Println("Audio paused")
+		a.setState(StatePaused, a.currentFile)
 		a.ledColor <- colors.Blue
 	case evResumed:
 		log.Println("Audio resumed")
+		a.setState(StatePlaying, a.currentFile)
 		a.ledColor <- colors.Green
 	case evFinished:
 		log.Println("Audio finished")
-		a.currentFile = ""
+		a.setState(StateStopped, "")
 		a.ledColor <- colors.Black
 	}
 }
@@ -143,27 +184,37 @@ func (a *Audio) play(fname string) {
 		a.flash(colors.Red)
 		return
 	}
-	a.currentFile = fname
+	a.setState(StatePlaying, fname)
 	a.ledColor <- colors.Green
 }
 
 func (a *Audio) control(cmd string) {
 	switch cmd {
-	case Pause, Resume:
-		// pause toggles; the LED is updated on the player event
+	case Pause:
+		// toggles, as the hardware button; the state is updated on the player event
+		a.player.togglePause()
+	case Resume:
+		if a.state != StatePaused {
+			log.Println("Resume ignored: not paused")
+			return
+		}
 		a.player.togglePause()
 	case Stop:
 		a.player.stop()
-		a.currentFile = ""
+		a.setState(StateStopped, "")
 	case Volume:
+		volume := volumes[0]
 		for i, v := range volumes {
 			if v == a.volume {
-				a.volume = volumes[(i+1)%len(volumes)]
+				volume = volumes[(i+1)%len(volumes)]
 				break
 			}
 		}
-		log.Printf("Volume set to %d", a.volume)
-		a.player.setVolume(a.volume)
+		a.mu.Lock()
+		a.volume = volume
+		a.mu.Unlock()
+		log.Printf("Volume set to %d", volume)
+		a.player.setVolume(volume)
 	default:
 		log.Println("Unknown control command:", cmd)
 	}

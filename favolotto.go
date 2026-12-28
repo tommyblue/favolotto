@@ -70,10 +70,11 @@ func (f *Favolotto) Run(ctx context.Context) error {
 	}
 
 	store := must(NewStore(f.config.Store, inNfc, inFname))
+	audio := must(NewAudio(playerCmd, inFname, ctrl, ledColor))
 	runners := []runner{
 		store,
-		must(NewAudio(playerCmd, inFname, ctrl, ledColor)),
-		NewHTTPServer(f.config.Host, f.config.Port, store),
+		audio,
+		NewHTTPServer(f.config.Host, f.config.Port, store, audio, inFname, ctrl),
 	}
 
 	if f.config.Development {

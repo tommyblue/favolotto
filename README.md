@@ -253,7 +253,7 @@ Copy `config.example.json` and edit it:
 | `btn_pins`    | GPIOs of the buttons (input with pull-up, pressed = low)                    |
 | `btn_fn`      | Command sent when the button at the same index is released: `pause`, `resume`, `stop`, `volume`. Must have the same length as `btn_pins` |
 
-GPIO names are the ones of [periph.io](https://periph.io/): `GPIO4`, `4` or the header pin `P1_7` are all valid. `pause` and `resume` both toggle the playback; `volume` cycles between 20%, 60% and 100%.
+GPIO names are the ones of [periph.io](https://periph.io/): `GPIO4`, `4` or the header pin `P1_7` are all valid. `pause` toggles pause/play, `resume` resumes only a paused song, `stop` stops it; `volume` cycles between 20%, 60% and 100%.
 
 Run it with:
 
@@ -265,7 +265,7 @@ favolotto -config config.json
 
 With `"development": true` GPIO, LED and buttons are not initialized and the NFC reader is optional, so the backend runs on any PC. Songs are played with `dev_player` if set (pause/resume work through SIGSTOP/SIGCONT, the volume can not be changed), otherwise with `mpg321`/`mpg123`. The LED colors are printed in the log and you can send commands from the terminal: `p` pause, `r` resume, `s` stop, `v` volume, `1`-`7` LED color, `t <id>` simulate reading the NFC tag `<id>`.
 
-`make run` starts the application in development mode at `http://localhost:3000`. The web interface has two pages: *Songs* (upload and delete songs) and *Read tags* (the last tags read; a tag without a song can be associated with one click). To work on the web interface with hot reload, run `make run` and, in another terminal, `make web-dev`: the Vite dev server (`http://localhost:5173`) forwards `/api` to port 3000.
+`make run` starts the application in development mode at `http://localhost:3000`. The web interface has three pages: *Songs* (upload and delete songs), *Player* (play a song chosen from the list, pause/resume, stop, volume) and *Read tags* (the last tags read; a tag without a song can be associated with one click). To work on the web interface with hot reload, run `make run` and, in another terminal, `make web-dev`: the Vite dev server (`http://localhost:5173`) forwards `/api` to port 3000.
 
 #### Fake serial reader
 
@@ -289,6 +289,9 @@ make run              # terminal 2
 | `GET`    | `/api/v1/tags/current`  | Last NFC tag read (reset after 5 seconds without reads)        |
 | `PUT`    | `/api/v1/song`          | Multipart form with `song` (file) and `nfc_tag`: upload a song, replacing the one associated to the tag |
 | `DELETE` | `/api/v1/song`          | JSON body `{"nfc_tag": "..."}`: delete the song of the tag     |
+| `GET`    | `/api/v1/player`        | Playback status: `{"state": "playing"\|"paused"\|"stopped", "song": "...", "volume": 100}` |
+| `POST`   | `/api/v1/player/play`   | JSON body `{"nfc_tag": "..."}`: play the song of the tag, as if the tag was read |
+| `POST`   | `/api/v1/player/{cmd}`  | `cmd` is `pause`, `resume`, `stop` or `volume`, as the buttons |
 
 ### Result
 

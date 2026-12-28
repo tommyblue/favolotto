@@ -35,6 +35,15 @@ func TestCmdPlayer(t *testing.T) {
 	if ev := nextEvent(t, events); ev != evResumed {
 		t.Fatalf("got %v, want resumed", ev)
 	}
+	// replacing the song does not report it as stopped
+	if err := p.load("2", 100); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case ev := <-events:
+		t.Fatalf("unexpected event %v when replacing the song", ev)
+	case <-time.After(200 * time.Millisecond):
+	}
 	p.togglePause()
 	nextEvent(t, events) // paused: stop must work on a paused process
 	p.stop()

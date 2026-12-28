@@ -12,18 +12,21 @@
       </a>
     </nav>
 
-    <SongsPage v-if="page === 'songs'" :tag="prefillTag" />
+    <PlayerPage v-if="page === 'player'" />
+    <SongsPage v-else-if="page === 'songs'" :tag="prefillTag" />
     <TagsPage v-else-if="page === 'tags'" @associate="associate" />
   </div>
 </template>
 
 <script>
 import { onMounted, onUnmounted, ref } from 'vue';
+import PlayerPage from '@/components/PlayerPage.vue';
 import SongsPage from '@/components/SongsPage.vue';
 import TagsPage from '@/components/TagsPage.vue';
 
 const pages = [
   { id: 'songs', label: 'Songs' },
+  { id: 'player', label: 'Player' },
   { id: 'tags', label: 'Read tags' },
 ];
 
@@ -34,7 +37,7 @@ const pageFromHash = () => {
 };
 
 export default {
-  components: { SongsPage, TagsPage },
+  components: { PlayerPage, SongsPage, TagsPage },
   setup() {
     const page = ref(pageFromHash());
     const prefillTag = ref('');
