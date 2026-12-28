@@ -12,10 +12,12 @@ export default defineConfig({
       "/api/v1": {
         target: "http://localhost:3000",
         changeOrigin: true,
-        secure: false,
-        rewrite: (path) => path.replace(/^\/api\/v1/, "/api/v1"), // Non riscrivere il prefisso /api/v1
       },
     },
+  },
+  build: {
+    // web/dist/.gitkeep must survive: the Makefile cleans the folder instead
+    emptyOutDir: false,
   },
   plugins: [vue(), tailwindcss(), vueDevTools()],
   resolve: {

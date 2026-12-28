@@ -171,22 +171,33 @@ Enable the UART with `sudo raspi-config`, `Interface Options > Serial Port`: ans
 
 At startup Favolotto pulses the RESET line (high → low → high, 200ms each) and keeps ISP high, so the reader boots in normal mode. Set the pins with `nfc_reset` and `nfc_isp` in the configuration (see below); if `nfc_reset` is empty no reset is done.
 
-To test without hardware, `backend/script/virtual_serial.sh` creates a pair of virtual serial ports (`/tmp/ttyTMP0` and `/tmp/ttyTMP1`) with `socat`.
+To test without hardware, `script/virtual_serial.sh` creates a pair of virtual serial ports (`/tmp/ttyTMP0` and `/tmp/ttyTMP1`) with `socat`.
 
-### Backend
+### Application
 
-The backend is a Go program in the `backend` folder. It reads the NFC tags, plays the associated mp3 with `mpg321` (or `mpg123`), drives the LEDs of the audio hat and exposes an HTTP API used by the frontend.
+Favolotto is a single Go program: it reads the NFC tags, plays the associated mp3 with `mpg321` (or `mpg123`), drives the LEDs of the audio hat and serves both the web interface and its HTTP API. No web server is needed on the Rpi.
+
+| Path            | Content                                                            |
+| --------------- | ------------------------------------------------------------------ |
+| `cmd/favolotto` | `main`: flags and configuration                                    |
+| `*.go`          | Components: store, audio, HTTP server, NFC, buttons, LED, GPIO     |
+| `internal/`     | NFC drivers (`pn532`, `nfc_serial`) and LED colors                 |
+| `web/`          | Web interface (Vue + Vite), built into `web/dist` and embedded in the binary |
+| `store/`        | Demo songs and `metadata.json`                                     |
+| `system/`       | systemd unit                                                       |
+| `script/`       | Helper scripts for the serial NFC reader                           |
 
 #### Build
 
-Everything goes through the `Makefile` in `backend` (`make help` lists the targets):
+Everything goes through the `Makefile` (`make help` lists the targets). Building needs Go and, for the web interface, Node.js/npm:
 
 | Command                     | Description                                                          |
 | --------------------------- | -------------------------------------------------------------------- |
-| `make`                      | Cross compile for the Rpi into `bin/favolotto`                       |
+| `make`                      | Build the web interface and cross compile for the Rpi into `bin/favolotto` |
+| `make web`                  | Build only the web interface (`web/dist`), when its sources changed  |
 | `make native`               | Build for the current machine (e.g. directly on the Rpi)             |
 | `make run`                  | Run in development mode with `config.example.json` (`CONFIG=...` to change) |
-| `make install`              | On the Rpi: build, install in `/usr/local/bin` and restart the service |
+| `make install`              | On the Rpi: build, install in `/usr/local/bin` and restart the service (`NO_WEB=1` without npm) |
 | `make deploy RPI=pi@host`   | From a PC: cross compile, copy to the Rpi and restart the service    |
 | `make test` / `check` / `lint` | Tests, `go vet` of every driver combination, linters (as in CI)   |
 
@@ -198,19 +209,18 @@ The NFC drivers to compile in are chosen with `NFC` (default `serial`), and only
 | `pn532`  | `pn532`      | Needs libnfc and cgo                                      |
 
 ```sh
-cd backend
 make                       # serial driver, for Rpi Zero (GOARCH=arm GOARM=6)
 make GOARCH=arm64          # 64 bit Raspberry Pi OS
 make NFC="pn532 serial"    # both drivers
 ```
 
-Cross compiling with `pn532` needs the `arm-linux-gnueabihf-gcc` (or `aarch64-linux-gnu-gcc`) cross compiler and a copy of the Rpi root filesystem with `libnfc-dev`, passed as `SYSROOT=...` (or the `RASPBIAN_ROOTFS` environment variable). Alternatively build it on the Rpi with `make install NFC=pn532`.
+Cross compiling with `pn532` needs the `arm-linux-gnueabihf-gcc` (or `aarch64-linux-gnu-gcc`) cross compiler and a copy of the Rpi root filesystem with `libnfc-dev`, passed as `SYSROOT=...` (or the `RASPBIAN_ROOTFS` environment variable). Alternatively build it on the Rpi with `make install NFC=pn532` (it needs npm too; or run `make web` on a PC, copy `web/dist` and add `NO_WEB=1`).
 
 The systemd unit is in `system/favolotto.service` and reads the configuration from `/etc/favolotto/config.json`.
 
 #### Configuration
 
-Copy `backend/config.example.json` and edit it:
+Copy `config.example.json` and edit it:
 
 ```json
 {
@@ -228,7 +238,7 @@ Copy `backend/config.example.json` and edit it:
 
 | Key           | Description                                                                 |
 | ------------- | --------------------------------------------------------------------------- |
-| `host`/`port` | Address of the HTTP API                                                     |
+| `host`/`port` | Address of the web interface and API (use port 80 on the Rpi to open it as `http://favolotto.local`) |
 | `store`       | Folder with the mp3 files and `metadata.json` (created if missing)          |
 | `development` | `true` disables all the hardware (GPIO, LED, NFC, buttons), see below       |
 | `nfc_driver`  | `pn532` or `serial`; must be compiled in (see build tags)                   |
@@ -249,7 +259,9 @@ favolotto -config config.json
 
 With `"development": true` the hardware is not initialized, so the backend runs on any PC (you still need `mpg321` or `mpg123`). The LED colors are printed in the log and you can send commands from the terminal: `p` pause, `r` resume, `s` stop, `v` volume, `1`-`7` LED color.
 
-`make run` starts the backend in development mode; see `frontend/README.md` for the frontend.
+`make run` starts the application in development mode at `http://localhost:3000`. To work on the web interface with hot reload, run `make run` and, in another terminal, `make web-dev`: the Vite dev server (`http://localhost:5173`) forwards `/api` to port 3000.
+
+`NO_WEB=1` skips the npm build: the binary embeds whatever is in `web/dist`, and shows a "not built" page if it is empty.
 
 #### HTTP API
 

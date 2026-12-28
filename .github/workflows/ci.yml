@@ -1,11 +1,8 @@
-name: backend
+name: ci
 on:
   push:
-defaults:
-  run:
-    working-directory: backend/
 jobs:
-  backend:
+  build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -28,6 +25,12 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-go-
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
       - name: Install dependencies
         run: |
           sudo apt-get update
@@ -44,6 +47,7 @@ jobs:
 
       - name: Build
         run: |
+          make web
           make native NFC="pn532 serial"
           make build NFC=serial
 

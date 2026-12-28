@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"os"
 	"time"
+
+	"github.com/tommyblue/favolotto/web"
 )
 
 type HTTPServer struct {
@@ -29,16 +31,15 @@ func (s *HTTPServer) Run(ctx context.Context) {
 	log.Printf("Starting HTTP server on http://%s:%d", s.host, s.port)
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, "Hello, you've requested: %s\n", r.URL.Path)
-		// serve index.html
-	})
 	mux.Handle("/api/v1/", s.apiMux())
+	mux.Handle("/", web.Handler())
 
 	httpServer := &http.Server{
-		Addr:           net.JoinHostPort(s.host, fmt.Sprintf("%d", s.port)),
-		Handler:        mux,
-		ReadTimeout:    10 * time.Second,
+		Addr:              net.JoinHostPort(s.host, fmt.Sprintf("%d", s.port)),
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+		// long enough to upload a song over a slow wifi
+		ReadTimeout:    300 * time.Second,
 		WriteTimeout:   300 * time.Second,
 		MaxHeaderBytes: 1 << 20,
 	}

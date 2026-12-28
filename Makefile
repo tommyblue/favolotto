@@ -1,9 +1,11 @@
-# Favolotto backend: single entry point for build, run, test and deploy.
+# Favolotto: single entry point for build, run, test and deploy.
+# The web interface (web/) is built with npm and embedded in the binary.
 #
 #   make                       cross compile for the Raspberry Pi (bin/favolotto)
 #   make NFC="pn532 serial"    choose the NFC drivers to compile in
 #   make native                build for this machine
 #   make run                   run in development mode
+#   make web-dev               frontend dev server with hot reload (API on :3000)
 #   make deploy RPI=pi@host    copy the binary to the Rpi and restart the service
 #
 # Run `make help` for all the targets.
@@ -24,6 +26,10 @@ GOARM  ?= 6
 
 # Development config, for `make run`
 CONFIG ?= config.example.json
+
+# NO_WEB=1 skips the frontend build (e.g. on the Rpi, without node): the
+# binary embeds whatever is in web/dist.
+NO_WEB ?=
 
 # Deploy: ssh destination and install paths on the Rpi
 RPI         ?= pi@favolotto.local
@@ -68,22 +74,44 @@ VERSION := $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 GOBUILD  = go build -trimpath -ldflags="$(LDFLAGS)" -tags "$(TAGS)"
 
+WEB_DIR   := web
+WEB_DIST  := $(WEB_DIR)/dist/index.html
+WEB_DEPS  := $(WEB_DIR)/node_modules/.package-lock.json
+WEB_SRC   := $(shell find $(WEB_DIR)/src $(WEB_DIR)/public -type f 2>/dev/null) \
+	$(addprefix $(WEB_DIR)/,index.html vite.config.js package.json package-lock.json)
+WEB_BUILD := $(if $(NO_WEB),,$(WEB_DIST))
+
 .DEFAULT_GOAL := build
 
+$(WEB_DEPS): $(WEB_DIR)/package.json $(WEB_DIR)/package-lock.json
+	cd $(WEB_DIR) && npm ci
+	@touch $@
+
+$(WEB_DIST): $(WEB_DEPS) $(WEB_SRC)
+	find $(WEB_DIR)/dist -mindepth 1 ! -name .gitkeep -delete
+	cd $(WEB_DIR) && npm run build
+
+.PHONY: web
+web: $(WEB_DIST) ## Build the web interface into web/dist
+
+.PHONY: web-dev
+web-dev: $(WEB_DEPS) ## Frontend dev server, proxies /api to `make run`
+	cd $(WEB_DIR) && npm run dev -- --host
+
 .PHONY: build
-build: ## Cross compile for the Raspberry Pi
+build: $(WEB_BUILD) ## Cross compile for the Raspberry Pi
 	@mkdir -p $(BUILD_DIR)
 	GOOS=$(GOOS) GOARCH=$(GOARCH) GOARM=$(GOARM) CGO_ENABLED=$(CGO) \
 		$(if $(filter 1,$(CGO)),$(CROSS_CGO)) \
 		$(GOBUILD) -o $(OUT) $(SRC)
 
 .PHONY: native
-native: ## Build for this machine (e.g. on the Rpi itself)
+native: $(WEB_BUILD) ## Build for this machine (e.g. on the Rpi itself)
 	@mkdir -p $(BUILD_DIR)
 	GOOS= GOARCH= GOARM= CGO_ENABLED=$(CGO) $(GOBUILD) -o $(OUT) $(SRC)
 
 .PHONY: run
-run: ## Run in development mode with CONFIG
+run: $(WEB_BUILD) ## Run in development mode with CONFIG
 	go run -tags "$(TAGS)" $(SRC) -config $(CONFIG)
 
 .PHONY: install
@@ -112,8 +140,9 @@ lint: ## staticcheck, govulncheck and deadcode (tools must be installed)
 	@out=$$(deadcode -test -tags $(ALL_TAGS_CSV) ./...); echo "$$out"; [ -z "$$out" ]
 
 .PHONY: clean
-clean: ## Remove the build output
+clean: ## Remove the build output (binary and web/dist)
 	rm -rf $(BUILD_DIR)
+	find $(WEB_DIR)/dist -mindepth 1 ! -name .gitkeep -delete
 
 .PHONY: help
 help: ## Show this help
