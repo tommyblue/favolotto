@@ -38,13 +38,9 @@ func main() {
 		return
 	}
 
-	if _, err := os.Stat(*configFlag); os.IsNotExist(err) {
-		flag.Usage()
-		log.Fatalf("config file %s does not exist", *configFlag)
-	}
-
 	content, err := os.ReadFile(*configFlag)
 	if err != nil {
+		flag.Usage()
 		log.Fatal("error reading config file: ", err)
 	}
 

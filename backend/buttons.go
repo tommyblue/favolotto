@@ -2,54 +2,51 @@ package favolotto
 
 import (
 	"context"
-	"log"
 	"time"
 
 	"periph.io/x/conn/v3/gpio"
 )
 
-type Buttons struct {
-	in     chan<- string
-	btn    []string
-	btnPin []*gpio.PinIO
+const buttonPoll = 100 * time.Millisecond // also acts as debounce
+
+type button struct {
+	pin     gpio.PinIO
+	cmd     string // control command sent on release
+	pressed bool
 }
 
-func NewButton(in chan<- string, btnFn []string, btns []*gpio.PinIO) (*Buttons, error) {
-	return &Buttons{
-		in:     in,
-		btn:    btnFn,
-		btnPin: btns,
-	}, nil
+type Buttons struct {
+	out  chan<- string
+	btns []button
+}
+
+// NewButtons pairs each pin with the command at the same index of cmds.
+func NewButtons(out chan<- string, cmds []string, pins []gpio.PinIO) *Buttons {
+	b := &Buttons{out: out}
+	for i, pin := range pins {
+		b.btns = append(b.btns, button{pin: pin, cmd: cmds[i]})
+	}
+	return b
 }
 
 func (b *Buttons) Run(ctx context.Context) {
-	isDevelopment := ctx.Value(CtxDevelopment).(bool)
-	if isDevelopment {
-		log.Println("Button is disabled in development mode")
-		return
-	}
-
-	pressed := make(map[string]bool)
-	for _, btnFn := range b.btn {
-		pressed[btnFn] = false
-	}
+	ticker := time.NewTicker(buttonPoll)
+	defer ticker.Stop()
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		default:
-			for n, pin := range b.btnPin {
-				btnFn := b.btn[n]
-				if (*pin).Read() == gpio.Low {
-					pressed[btnFn] = true
-				} else if pressed[btnFn] {
-					pressed[btnFn] = false
-					b.in <- btnFn
+		case <-ticker.C:
+			for i := range b.btns {
+				btn := &b.btns[i]
+				if btn.pin.Read() == gpio.Low { // active low, pull-up
+					btn.pressed = true
+				} else if btn.pressed {
+					btn.pressed = false
+					b.out <- btn.cmd
 				}
 			}
-			time.Sleep(100 * time.Millisecond) // debounce time
 		}
 	}
-
 }

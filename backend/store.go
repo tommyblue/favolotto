@@ -35,8 +35,7 @@ func NewStore(storePath string, inNfc <-chan string, inFname chan<- string) (*St
 		storePath: storePath,
 	}
 
-	_, err := os.ReadFile(filepath.Join(storePath, "metadata.json"))
-	if err != nil {
+	if _, err := os.Stat(store.metadataPath()); err != nil {
 		log.Printf("metadata file not found, creating new one")
 		store.storeMetadata([]Metadata{})
 	}
@@ -94,56 +93,50 @@ func (s *Store) putSong(nfcTag, fname string, file multipart.File) error {
 		return fmt.Errorf("error copying file: %w", err)
 	}
 
-	// check if nfcTag already exists and replace it
-	found := false
+	// replace the song already associated to nfcTag, if any
 	meta := s.data
-	for idx, m := range meta {
-		if m.NfcTag == nfcTag {
-			// remove old file
-			if err := os.Remove(filepath.Join(s.storePath, meta[idx].Name)); err != nil {
-				return fmt.Errorf("error removing old file: %w", err)
+	if idx := s.findTag(nfcTag); idx != -1 {
+		if meta[idx].Name != fname {
+			if err := s.removeFile(meta[idx].Name); err != nil {
+				return err
 			}
-			// update metadata
-			meta[idx].Name = fname
-			found = true
-			break
 		}
-	}
-	if !found {
+		meta[idx].Name = fname
+	} else {
 		meta = append(meta, Metadata{NfcTag: nfcTag, Name: fname})
 	}
 
-	if err := s.storeMetadata(meta); err != nil {
-		return fmt.Errorf("error storing metadata: %w", err)
-	}
-
-	return nil
+	return s.storeMetadata(meta)
 }
 
 func (s *Store) deleteSong(nfcTag string) error {
-	// check if nfcTag exists
-	found := false
-	meta := s.data
-	for idx, m := range meta {
-		if m.NfcTag == nfcTag {
-			// remove file
-			if err := os.Remove(filepath.Join(s.storePath, meta[idx].Name)); err != nil {
-				return fmt.Errorf("error removing file: %w", err)
-			}
-			// update metadata
-			meta = append(meta[:idx], meta[idx+1:]...)
-			found = true
-			break
-		}
-	}
-	if !found {
+	idx := s.findTag(nfcTag)
+	if idx == -1 {
 		return fmt.Errorf("nfcTag not found")
 	}
 
-	if err := s.storeMetadata(meta); err != nil {
-		return fmt.Errorf("error storing metadata: %w", err)
+	meta := s.data
+	if err := s.removeFile(meta[idx].Name); err != nil {
+		return err
 	}
 
+	return s.storeMetadata(append(meta[:idx], meta[idx+1:]...))
+}
+
+// findTag returns the index of nfcTag in the metadata, or -1.
+func (s *Store) findTag(nfcTag string) int {
+	for idx, m := range s.data {
+		if m.NfcTag == nfcTag {
+			return idx
+		}
+	}
+	return -1
+}
+
+func (s *Store) removeFile(name string) error {
+	if err := os.Remove(filepath.Join(s.storePath, name)); err != nil {
+		return fmt.Errorf("error removing file %s: %w", name, err)
+	}
 	return nil
 }
 
@@ -151,27 +144,42 @@ func (s *Store) getMetadata() []Metadata {
 	return s.data
 }
 
+func (s *Store) metadataPath() string {
+	return filepath.Join(s.storePath, "metadata.json")
+}
+
+// storeMetadata atomically writes data to metadata.json and reloads it.
 func (s *Store) storeMetadata(data []Metadata) error {
+	if err := s.writeMetadata(data); err != nil {
+		log.Println(err)
+		return err
+	}
+	s.refreshMetadata()
+	return nil
+}
+
+func (s *Store) writeMetadata(data []Metadata) error {
 	s.mu.Lock()
-	f, err := os.CreateTemp(os.TempDir(), "metadata.json")
+	defer s.mu.Unlock()
+
+	// temp file in the same dir, so that Rename is atomic
+	f, err := os.CreateTemp(s.storePath, "metadata.json.*")
 	if err != nil {
-		log.Printf("error creating metadata file: %v", err)
 		return fmt.Errorf("error creating metadata file: %w", err)
 	}
+	defer os.Remove(f.Name()) // no-op after a successful rename
 
-	if err := json.NewEncoder(f).Encode(data); err != nil {
-		log.Printf("error encoding metadata file: %v", err)
+	err = json.NewEncoder(f).Encode(data)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
 		return fmt.Errorf("error encoding metadata file: %w", err)
 	}
-	f.Close()
-	if err := os.Rename(f.Name(), filepath.Join(s.storePath, "metadata.json")); err != nil {
-		log.Printf("error renaming metadata file: %v", err)
+
+	if err := os.Rename(f.Name(), s.metadataPath()); err != nil {
 		return fmt.Errorf("error renaming metadata file: %w", err)
 	}
-	s.mu.Unlock()
-
-	s.refreshMetadata()
-
 	return nil
 }
 
@@ -180,7 +188,7 @@ func (s *Store) refreshMetadata() {
 	defer s.mu.Unlock()
 
 	var meta []Metadata
-	f, err := os.ReadFile(filepath.Join(s.storePath, "metadata.json"))
+	f, err := os.ReadFile(s.metadataPath())
 	if err != nil {
 		log.Fatalf("Error reading metadata file: %v", err)
 	}

@@ -48,20 +48,12 @@ func (reader *TagReader) Read() <-chan string {
 	return reader.tagChannel
 }
 
-func getIdFromTarget(target nfc.Target) (*string, error) {
-	var UID string
-	// Transform the target to a specific tag Type and send the UID to the channel
-	switch target.Modulation() {
-	case nfc.Modulation{Type: nfc.ISO14443a, BaudRate: nfc.Nbr106}:
-		var card = target.(*nfc.ISO14443aTarget)
-		var UIDLen = card.UIDLen
-		var ID = card.UID
-		UID = hex.EncodeToString(ID[:UIDLen])
-	default:
-		return nil, errors.New("Unknown modulation")
+func getIdFromTarget(target nfc.Target) (string, error) {
+	card, ok := target.(*nfc.ISO14443aTarget)
+	if !ok {
+		return "", errors.New("Unknown modulation")
 	}
-
-	return &UID, nil
+	return hex.EncodeToString(card.UID[:card.UIDLen]), nil
 }
 
 func (reader *TagReader) Run(ctx context.Context) error {
@@ -84,7 +76,7 @@ func (reader *TagReader) Run(ctx context.Context) error {
 					log.Println("Error getting ID from target", err)
 					continue
 				}
-				reader.tagChannel <- *id
+				reader.tagChannel <- id
 			}
 
 			time.Sleep(time.Millisecond * 100)

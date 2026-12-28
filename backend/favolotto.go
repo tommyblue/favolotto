@@ -28,137 +28,110 @@ type Favolotto struct {
 }
 
 func New(config Config) *Favolotto {
-	return &Favolotto{
-		config: config,
-	}
-
+	return &Favolotto{config: config}
 }
 
-type CtxKey string
+// runner is a component running until the context is done.
+type runner interface {
+	Run(ctx context.Context)
+}
 
-var (
-	CtxDevelopment CtxKey = "development"
-)
+// runnerFunc adapts a function to the runner interface.
+type runnerFunc func(ctx context.Context)
+
+func (f runnerFunc) Run(ctx context.Context) { f(ctx) }
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		log.Fatal(err)
+	}
+	return v
+}
 
 func (f *Favolotto) Run(ctx context.Context) error {
-	ctx = context.WithValue(ctx, CtxDevelopment, f.config.Development)
+	inNfc := make(chan string)          // NFC tag IDs
+	rstNfc := make(chan bool)           // NFC reader reset requests
+	inFname := make(chan string)        // audio files to play
+	ctrl := make(chan string)           // control commands
+	ledColor := make(chan colors.Color) // LED colors
 
-	inNfc := make(chan string)          // channel for NFC tag IDs
-	rstNfc := make(chan bool)           // Reset the NFC reader
-	inFname := make(chan string)        // channel for audio files to play
-	ctrl := make(chan string)           // channel for control commands
-	ledColor := make(chan colors.Color) // channel for LED color commands
+	store := must(NewStore(f.config.Store, inNfc, inFname))
+	runners := []runner{
+		store,
+		must(NewAudio(inFname, ctrl, ledColor)),
+		NewHTTPServer(f.config.Host, f.config.Port, store),
+	}
 
 	if f.config.Development {
+		log.Println("Development mode: hardware (GPIO, LED, NFC, buttons) disabled")
+		go devConsole(ctrl, ledColor)
+		runners = append(runners, runnerFunc(func(ctx context.Context) { logColors(ctx, ledColor) }))
+	} else {
+		iomgr := must(NewIoMgr(f.config, rstNfc))
+		runners = append(runners,
+			iomgr,
+			NewLED(ledColor),
+			NewButtons(ctrl, f.config.BtnFn, iomgr.Btns),
+			// NewNFC blocks until iomgr is running, when it resets the reader.
+			runnerFunc(func(ctx context.Context) {
+				must(NewNFC(f.config.NfcDriver, inNfc, rstNfc)).Run(ctx)
+			}),
+		)
+	}
+
+	var wg sync.WaitGroup
+	for _, r := range runners {
+		wg.Add(1)
 		go func() {
-			fmt.Println("Control mode: type 'p' to pause, 'r' to resume, 's' to stop")
-
-			scanner := bufio.NewScanner(os.Stdin)
-			for scanner.Scan() {
-				s := scanner.Text()
-				fmt.Printf("You typed: %s\n", s)
-
-				switch s {
-				case "1":
-					ledColor <- colors.Red
-				case "2":
-					ledColor <- colors.Green
-				case "3":
-					ledColor <- colors.Blue
-				case "4":
-					ledColor <- colors.Brown
-				case "5":
-					ledColor <- colors.White
-				case "6":
-					ledColor <- colors.Violet
-				case "7":
-					ledColor <- colors.Black
-				case "p":
-					ctrl <- Pause
-				case "r":
-					ctrl <- Resume
-				case "s":
-					ctrl <- Stop
-				default:
-					fmt.Println("Unknown command")
-				}
-			}
+			defer wg.Done()
+			r.Run(ctx)
 		}()
 	}
-
-	wg := &sync.WaitGroup{}
-
-	iomap, err := NewIoMap(f.config, rstNfc)
-	if err != nil {
-		log.Fatal("Error creating IO manager: ", err.Error())
-	}
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		iomap.Run(ctx)
-	}()
-
-	led := NewLED(ledColor)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		led.Run(ctx)
-	}()
-
-	store, err := NewStore(f.config.Store, inNfc, inFname)
-	if err != nil {
-		log.Fatal("Error creating store: ", err.Error())
-	}
-
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		store.Run(ctx)
-	}()
-
-	audio, err := NewAudio("store", inFname, ctrl, ledColor)
-	if err != nil {
-		log.Fatal("Error creating audio: ", err.Error())
-	}
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		audio.Run(ctx)
-	}()
-
-	// initialize web server
-	httpServer := NewHTTPServer(f.config.Host, f.config.Port, store)
-
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		httpServer.Run(ctx)
-	}()
-
-	nfc, err := NewNFC(f.config.NfcDriver, inNfc, rstNfc)
-	if err != nil {
-		log.Fatal("Error creating NFC: ", err.Error())
-	}
-
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		nfc.Run(ctx)
-	}()
-
-	button, err := NewButton(ctrl, f.config.BtnFn, iomap.Btns)
-	if err != nil {
-		log.Fatal("Error creating button: ", err.Error())
-	}
-
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		button.Run(ctx)
-	}()
-
 	wg.Wait()
 
-	<-ctx.Done()
 	return nil
+}
+
+// logColors replaces the LED in development mode.
+func logColors(ctx context.Context, ledColor <-chan colors.Color) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case c := <-ledColor:
+			log.Printf("LED color: %d", c)
+		}
+	}
+}
+
+// devConsole reads control commands from stdin.
+func devConsole(ctrl chan<- string, ledColor chan<- colors.Color) {
+	ledKeys := map[string]colors.Color{
+		"1": colors.Red,
+		"2": colors.Green,
+		"3": colors.Blue,
+		"4": colors.Brown,
+		"5": colors.White,
+		"6": colors.Violet,
+		"7": colors.Black,
+	}
+	ctrlKeys := map[string]string{
+		"p": Pause,
+		"r": Resume,
+		"s": Stop,
+		"v": Volume,
+	}
+
+	fmt.Println("Control mode: 'p' pause, 'r' resume, 's' stop, 'v' volume, '1'-'7' LED color")
+	scanner := bufio.NewScanner(os.Stdin)
+	for scanner.Scan() {
+		s := scanner.Text()
+		if c, ok := ledKeys[s]; ok {
+			ledColor <- c
+		} else if cmd, ok := ctrlKeys[s]; ok {
+			ctrl <- cmd
+		} else {
+			fmt.Println("Unknown command")
+		}
+	}
 }

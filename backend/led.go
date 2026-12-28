@@ -7,7 +7,6 @@ import (
 	"github.com/tommyblue/favolotto/internal/colors"
 	"periph.io/x/conn/v3/physic"
 	"periph.io/x/conn/v3/spi"
-	"periph.io/x/host/v3"
 	"periph.io/x/host/v3/sysfs"
 )
 
@@ -17,23 +16,11 @@ type LED struct {
 }
 
 func NewLED(inCh <-chan colors.Color) *LED {
-	return &LED{
-		conn: nil,
-		ch:   inCh,
-	}
+	return &LED{ch: inCh}
 }
 
 func (l *LED) Run(ctx context.Context) {
-	isDevelopment := ctx.Value(CtxDevelopment).(bool)
-	if isDevelopment {
-		log.Println("LED is disabled in development mode")
-		return
-	}
-
-	if _, err := host.Init(); err != nil {
-		log.Fatalf("led init error: %v", err)
-	}
-
+	// host.Init() is done by IoMgr
 	// Open SPI0.0 (used by ReSpeaker HAT)
 	spiPort, err := sysfs.NewSPI(0, 0)
 	if err != nil {
@@ -56,11 +43,6 @@ func (l *LED) Run(ctx context.Context) {
 			return
 		case color := <-l.ch:
 			l.setColor(color)
-			// default:
-			// 	l.updateLEDs(colors)
-			// 	time.Sleep(1 * time.Second)
-			// 	// update LED colors to loop through RGB
-			// 	colors = append(colors[1:], colors[0])
 		}
 	}
 }

@@ -44,7 +44,6 @@ func (s *HTTPServer) Run(ctx context.Context) {
 	}
 
 	go func() {
-
 		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			fmt.Fprintf(os.Stderr, "error listening and serving: %s\n", err)
 		}
@@ -61,95 +60,71 @@ func (s *HTTPServer) Run(ctx context.Context) {
 
 func (s *HTTPServer) apiMux() http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("GET /songs", s.listSongs())
-	mux.Handle("GET /tags/current", s.currentTag())
-	mux.Handle("PUT /song", s.putSong())
-	mux.Handle("DELETE /song", s.deleteSong())
+	mux.HandleFunc("GET /songs", s.listSongs)
+	mux.HandleFunc("GET /tags/current", s.currentTag)
+	mux.HandleFunc("PUT /song", s.putSong)
+	mux.HandleFunc("DELETE /song", s.deleteSong)
 	return http.StripPrefix("/api/v1", mux)
 }
 
-func (s *HTTPServer) listSongs() http.Handler {
-	return http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			songs := s.store.getMetadata()
-			// use thing to handle request
-			// logger.Info(r.Context(), "msg", "handleSomething")
-			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(songs)
-		},
-	)
+type tagRequest struct {
+	NfcTag string `json:"nfc_tag"`
 }
 
-func (s *HTTPServer) currentTag() http.Handler {
-	return http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			nfc := s.store.LastNfc()
-			resp := struct {
-				NfcTag string `json:"nfc_tag"`
-			}{
-				NfcTag: nfc,
-			}
-			// use thing to handle request
-			// logger.Info(r.Context(), "msg", "handleSomething")
-			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(resp)
-		},
-	)
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		log.Printf("error encoding response: %v", err)
+	}
 }
 
-func (s *HTTPServer) putSong() http.Handler {
-	return http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			r.ParseMultipartForm(150 << 20) // 150 MB
-			file, header, err := r.FormFile("song")
-			if err != nil {
-				http.Error(w, "Error uploading file", http.StatusBadRequest)
-				return
-			}
-			defer file.Close()
-
-			nfcTag := r.FormValue("nfc_tag")
-			if nfcTag == "" {
-				http.Error(w, "Missing nfc_tag", http.StatusBadRequest)
-				return
-			}
-
-			if err := s.store.putSong(nfcTag, header.Filename, file); err != nil {
-				http.Error(w, "Error saving file", http.StatusInternalServerError)
-				return
-			}
-
-			w.WriteHeader(http.StatusCreated)
-		},
-	)
+func (s *HTTPServer) listSongs(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, s.store.getMetadata())
 }
 
-func (s *HTTPServer) deleteSong() http.Handler {
-	return http.HandlerFunc(
-		func(w http.ResponseWriter, r *http.Request) {
-			// use thing to handle request
-			// logger.Info(r.Context(), "msg", "handleSomething")
-			type request struct {
-				NfcTag string `json:"nfc_tag"`
-			}
-			var req request
+func (s *HTTPServer) currentTag(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, tagRequest{NfcTag: s.store.LastNfc()})
+}
 
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				http.Error(w, "Error decoding request", http.StatusBadRequest)
-				return
-			}
+func (s *HTTPServer) putSong(w http.ResponseWriter, r *http.Request) {
+	r.ParseMultipartForm(150 << 20) // 150 MB
+	file, header, err := r.FormFile("song")
+	if err != nil {
+		http.Error(w, "Error uploading file", http.StatusBadRequest)
+		return
+	}
+	defer file.Close()
 
-			if req.NfcTag == "" {
-				http.Error(w, "Missing nfc_tag", http.StatusBadRequest)
-				return
-			}
+	nfcTag := r.FormValue("nfc_tag")
+	if nfcTag == "" {
+		http.Error(w, "Missing nfc_tag", http.StatusBadRequest)
+		return
+	}
 
-			if err := s.store.deleteSong(req.NfcTag); err != nil {
-				http.Error(w, fmt.Sprintf("Error deleting song: %v", err), http.StatusInternalServerError)
-				return
-			}
+	if err := s.store.putSong(nfcTag, header.Filename, file); err != nil {
+		http.Error(w, "Error saving file", http.StatusInternalServerError)
+		return
+	}
 
-			w.WriteHeader(http.StatusNoContent)
-		},
-	)
+	w.WriteHeader(http.StatusCreated)
+}
+
+func (s *HTTPServer) deleteSong(w http.ResponseWriter, r *http.Request) {
+	var req tagRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "Error decoding request", http.StatusBadRequest)
+		return
+	}
+
+	if req.NfcTag == "" {
+		http.Error(w, "Missing nfc_tag", http.StatusBadRequest)
+		return
+	}
+
+	if err := s.store.deleteSong(req.NfcTag); err != nil {
+		http.Error(w, fmt.Sprintf("Error deleting song: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
 }

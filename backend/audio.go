@@ -15,10 +15,9 @@ import (
 )
 
 type Audio struct {
-	in        <-chan string
-	ctrl      <-chan string
-	ledColor  chan<- colors.Color
-	storePath string
+	in       <-chan string
+	ctrl     <-chan string
+	ledColor chan<- colors.Color
 
 	cmd         string
 	currentFile string
@@ -36,26 +35,21 @@ var (
 
 var volumes = []int{20, 60, 100}
 
-func NewAudio(storePath string, in <-chan string, ctrl <-chan string, ledColor chan<- colors.Color) (*Audio, error) {
-	cmd := "mpg321"
-	_, err := exec.LookPath(cmd)
-	if err != nil {
-		log.Println("mpg321 not found, trying mpg123")
-		cmd = "mpg123"
-		_, err = exec.LookPath(cmd)
-		if err != nil {
-			return nil, fmt.Errorf("neither mpg321 nor mpg123 found")
+var players = []string{"mpg321", "mpg123"}
+
+func NewAudio(in <-chan string, ctrl <-chan string, ledColor chan<- colors.Color) (*Audio, error) {
+	for _, cmd := range players {
+		if _, err := exec.LookPath(cmd); err == nil {
+			return &Audio{
+				in:       in,
+				ctrl:     ctrl,
+				ledColor: ledColor,
+				cmd:      cmd,
+				volume:   100,
+			}, nil
 		}
 	}
-
-	return &Audio{
-		in:        in,
-		ctrl:      ctrl,
-		ledColor:  ledColor,
-		storePath: storePath,
-		cmd:       cmd,
-		volume:    100,
-	}, nil
+	return nil, fmt.Errorf("no audio player found among %v", players)
 }
 
 func (a *Audio) Run(ctx context.Context) {
@@ -71,11 +65,6 @@ func (a *Audio) Run(ctx context.Context) {
 			// TODO: if the file is the same but the audio is paused, resume it
 			if a.currentFile == fname {
 				log.Println("Same audio file requested")
-				// a.ledColor <- "orange"
-				// go func() {
-				// 	time.Sleep(2 * time.Second)
-				// 	a.ledColor <- "black"
-				// }()
 				break
 			}
 			log.Println("Audio file requested: ", fname)
@@ -93,19 +82,16 @@ func (a *Audio) Run(ctx context.Context) {
 
 			a.currentFile = fname
 
-			stdin.Write([]byte(fmt.Sprintf("LOAD %s\n", fname)))
-			stdin.Write([]byte(fmt.Sprintf("GAIN %d\n", a.volume)))
+			fmt.Fprintf(stdin, "LOAD %s\n", fname)
+			fmt.Fprintf(stdin, "GAIN %d\n", a.volume)
 			a.ledColor <- colors.Green
 		case ctrlCmd := <-a.ctrl:
 			switch ctrlCmd {
-			case Pause:
-				stdin.Write([]byte("PAUSE\n"))
-				a.ledColor <- colors.Blue
-			case Resume:
-				stdin.Write([]byte("PAUSE\n"))
-				a.ledColor <- colors.Green
+			case Pause, Resume:
+				// mpg123 PAUSE toggles; the LED is updated on the @P status
+				fmt.Fprintln(stdin, "PAUSE")
 			case Stop:
-				stdin.Write([]byte("STOP\n"))
+				fmt.Fprintln(stdin, "STOP")
 				a.currentFile = ""
 				a.ledColor <- colors.Blue
 			case Volume:
@@ -117,8 +103,7 @@ func (a *Audio) Run(ctx context.Context) {
 					}
 				}
 				log.Printf("Volume set to %d", a.volume)
-				stdin.Write([]byte(fmt.Sprintf("GAIN %d\n", a.volume)))
-				// a.ledColor <- colors.Brown
+				fmt.Fprintf(stdin, "GAIN %d\n", a.volume)
 			default:
 				log.Println("Unknown control command:", ctrlCmd)
 			}
