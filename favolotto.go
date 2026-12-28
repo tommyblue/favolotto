@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"strings"
 	"sync"
 
 	"github.com/tommyblue/favolotto/internal/colors"
+	"github.com/tommyblue/favolotto/internal/nfc_serial"
 )
 
 type Config struct {
@@ -21,6 +23,8 @@ type Config struct {
 	NfcDriver   string   `json:"nfc_driver"`
 	NfcReset    string   `json:"nfc_reset"`
 	NfcIsp      string   `json:"nfc_isp"`
+	// Serial port of the reader, used only by the "serial" NFC driver
+	NfcSerial nfc_serial.Config `json:"nfc_serial"`
 }
 
 type Favolotto struct {
@@ -49,6 +53,8 @@ func must[T any](v T, err error) T {
 }
 
 func (f *Favolotto) Run(ctx context.Context) error {
+	f.config.Log()
+
 	inNfc := make(chan string)          // NFC tag IDs
 	rstNfc := make(chan bool)           // NFC reader reset requests
 	inFname := make(chan string)        // audio files to play
@@ -63,9 +69,21 @@ func (f *Favolotto) Run(ctx context.Context) error {
 	}
 
 	if f.config.Development {
-		log.Println("Development mode: hardware (GPIO, LED, NFC, buttons) disabled")
-		go devConsole(ctrl, ledColor)
-		runners = append(runners, runnerFunc(func(ctx context.Context) { logColors(ctx, ledColor) }))
+		log.Println("Development mode: GPIO, LED and buttons disabled, NFC optional")
+		go devConsole(ctrl, ledColor, inNfc)
+		runners = append(runners,
+			runnerFunc(func(ctx context.Context) { logColors(ctx, ledColor) }),
+			runnerFunc(func(ctx context.Context) { ignoreResets(ctx, rstNfc) }),
+			// The reader is optional: e.g. a fake serial port (script/fake_serial).
+			runnerFunc(func(ctx context.Context) {
+				nfc, err := NewNFC(f.config, inNfc, rstNfc)
+				if err != nil {
+					log.Printf("NFC reader not available, use the console 't <id>': %v", err)
+					return
+				}
+				nfc.Run(ctx)
+			}),
+		)
 	} else {
 		iomgr := must(NewIoMgr(f.config, rstNfc))
 		runners = append(runners,
@@ -74,7 +92,7 @@ func (f *Favolotto) Run(ctx context.Context) error {
 			NewButtons(ctrl, f.config.BtnFn, iomgr.Btns),
 			// NewNFC blocks until iomgr is running, when it resets the reader.
 			runnerFunc(func(ctx context.Context) {
-				must(NewNFC(f.config.NfcDriver, inNfc, rstNfc)).Run(ctx)
+				must(NewNFC(f.config, inNfc, rstNfc)).Run(ctx)
 			}),
 		)
 	}
@@ -104,8 +122,20 @@ func logColors(ctx context.Context, ledColor <-chan colors.Color) {
 	}
 }
 
+// ignoreResets replaces IoMgr in development mode, where there is no GPIO.
+func ignoreResets(ctx context.Context, rstNfc <-chan bool) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-rstNfc:
+			log.Println("NFC reset requested (ignored in development mode)")
+		}
+	}
+}
+
 // devConsole reads control commands from stdin.
-func devConsole(ctrl chan<- string, ledColor chan<- colors.Color) {
+func devConsole(ctrl chan<- string, ledColor chan<- colors.Color, inNfc chan<- string) {
 	ledKeys := map[string]colors.Color{
 		"1": colors.Red,
 		"2": colors.Green,
@@ -122,11 +152,13 @@ func devConsole(ctrl chan<- string, ledColor chan<- colors.Color) {
 		"v": Volume,
 	}
 
-	fmt.Println("Control mode: 'p' pause, 'r' resume, 's' stop, 'v' volume, '1'-'7' LED color")
+	fmt.Println("Control mode: 'p' pause, 'r' resume, 's' stop, 'v' volume, '1'-'7' LED color, 't <id>' read NFC tag")
 	scanner := bufio.NewScanner(os.Stdin)
 	for scanner.Scan() {
 		s := scanner.Text()
-		if c, ok := ledKeys[s]; ok {
+		if tag, ok := strings.CutPrefix(s, "t "); ok && strings.TrimSpace(tag) != "" {
+			inNfc <- strings.TrimSpace(tag)
+		} else if c, ok := ledKeys[s]; ok {
 			ledColor <- c
 		} else if cmd, ok := ctrlKeys[s]; ok {
 			ctrl <- cmd

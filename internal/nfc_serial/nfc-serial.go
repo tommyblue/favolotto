@@ -13,7 +13,6 @@ import (
 )
 
 const (
-	serialPort = "/dev/ttyS0"
 	// Time to wait for the reader to come back after a reset pulse.
 	resetWait = time.Second
 	// Read timeout, so that Run can periodically check the context.
@@ -27,22 +26,42 @@ type NFCSerial struct {
 	port       serial.Port
 }
 
-func New(rstNfc chan<- bool) (*NFCSerial, error) {
+var parities = map[string]serial.Parity{
+	"none":  serial.NoParity,
+	"odd":   serial.OddParity,
+	"even":  serial.EvenParity,
+	"mark":  serial.MarkParity,
+	"space": serial.SpaceParity,
+}
+
+var stopBits = map[float64]serial.StopBits{
+	1:   serial.OneStopBit,
+	1.5: serial.OnePointFiveStopBits,
+	2:   serial.TwoStopBits,
+}
+
+func New(conf Config, rstNfc chan<- bool) (*NFCSerial, error) {
+	conf, err := conf.WithDefaults()
+	if err != nil {
+		return nil, errors.Wrap(err, "nfc_serial")
+	}
+
 	log.Println("Resetting the reader..")
 	rstNfc <- true
 	// The reset pulse is asynchronous: wait for the reader to boot.
 	time.Sleep(resetWait)
 
 	mode := &serial.Mode{
-		BaudRate: 115200,
-		Parity:   serial.NoParity,
-		DataBits: 8,
-		StopBits: serial.OneStopBit,
+		BaudRate: conf.BaudRate,
+		Parity:   parities[conf.Parity],
+		DataBits: conf.DataBits,
+		StopBits: stopBits[conf.StopBits],
 	}
-	port, err := serial.Open(serialPort, mode)
+	port, err := serial.Open(conf.Port, mode)
 	if err != nil {
-		return nil, errors.Wrap(err, "Cannot initialize the serial Port")
+		return nil, errors.Wrapf(err, "Cannot open the serial port %s", conf.Port)
 	}
+	log.Printf("NFC serial port: %s", conf)
 
 	if err := port.SetReadTimeout(readTimeout); err != nil {
 		port.Close()

@@ -12,8 +12,9 @@ type NfcDriver interface {
 	Read() <-chan string
 }
 
-// nfcFactory builds a driver; rstNfc requests a hardware reset of the reader.
-type nfcFactory func(rstNfc chan<- bool) (NfcDriver, error)
+// nfcFactory builds a driver from the configuration; rstNfc requests a
+// hardware reset of the reader.
+type nfcFactory func(conf Config, rstNfc chan<- bool) (NfcDriver, error)
 
 // nfcDrivers holds the drivers compiled in, see nfc_<driver>.go and build tags.
 var nfcDrivers = map[string]nfcFactory{}
@@ -27,15 +28,15 @@ type Nfc struct {
 	in     chan<- string
 }
 
-func NewNFC(driverName string, in chan<- string, rstNfc chan<- bool) (*Nfc, error) {
-	factory, ok := nfcDrivers[driverName]
+func NewNFC(conf Config, in chan<- string, rstNfc chan<- bool) (*Nfc, error) {
+	factory, ok := nfcDrivers[conf.NfcDriver]
 	if !ok {
-		return nil, fmt.Errorf("NFC driver %q unknown or not enabled by build tags", driverName)
+		return nil, fmt.Errorf("NFC driver %q unknown or not enabled by build tags", conf.NfcDriver)
 	}
 
-	driver, err := factory(rstNfc)
+	driver, err := factory(conf, rstNfc)
 	if err != nil {
-		return nil, fmt.Errorf("init NFC driver %s: %w", driverName, err)
+		return nil, fmt.Errorf("init NFC driver %s: %w", conf.NfcDriver, err)
 	}
 
 	return &Nfc{in: in, driver: driver}, nil

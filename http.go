@@ -62,6 +62,7 @@ func (s *HTTPServer) Run(ctx context.Context) {
 func (s *HTTPServer) apiMux() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /songs", s.listSongs)
+	mux.HandleFunc("GET /tags", s.tagReads)
 	mux.HandleFunc("GET /tags/current", s.currentTag)
 	mux.HandleFunc("PUT /song", s.putSong)
 	mux.HandleFunc("DELETE /song", s.deleteSong)
@@ -85,6 +86,10 @@ func (s *HTTPServer) listSongs(w http.ResponseWriter, r *http.Request) {
 
 func (s *HTTPServer) currentTag(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, tagRequest{NfcTag: s.store.LastNfc()})
+}
+
+func (s *HTTPServer) tagReads(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, s.store.TagReads())
 }
 
 func (s *HTTPServer) putSong(w http.ResponseWriter, r *http.Request) {

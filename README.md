@@ -156,7 +156,7 @@ done.
 
 #### Serial (UART) reader
 
-As an alternative to the PN532, Favolotto can use an NFC reader that sends the tag UID over the serial port. The reader must send each tag framed as `$<UID>#` (whitespace around the UID is ignored), at 115200 baud, 8N1, on `/dev/ttyS0`.
+As an alternative to the PN532, Favolotto can use an NFC reader that sends the tag UID over the serial port. The reader must send each tag framed as `$<UID>#` (whitespace around the UID is ignored). By default the port is `/dev/ttyS0` at 115200 baud, 8N1; change it with `nfc_serial` in the configuration (see below).
 
 | Reader | Raspberry Pi Zero          |
 | ------ | -------------------------- |
@@ -171,7 +171,7 @@ Enable the UART with `sudo raspi-config`, `Interface Options > Serial Port`: ans
 
 At startup Favolotto pulses the RESET line (high → low → high, 200ms each) and keeps ISP high, so the reader boots in normal mode. Set the pins with `nfc_reset` and `nfc_isp` in the configuration (see below); if `nfc_reset` is empty no reset is done.
 
-To test without hardware, `script/virtual_serial.sh` creates a pair of virtual serial ports (`/tmp/ttyTMP0` and `/tmp/ttyTMP1`) with `socat`.
+To test without hardware see *Fake serial reader* below.
 
 ### Application
 
@@ -229,6 +229,10 @@ Copy `config.example.json` and edit it:
     "store": "./store",
     "development": false,
     "nfc_driver": "serial",
+    "nfc_serial": {
+        "port": "/dev/ttyS0",
+        "baud_rate": 115200
+    },
     "nfc_reset": "GPIO4",
     "nfc_isp": "GPIO27",
     "btn_pins": ["GPIO17", "GPIO12", "GPIO13"],
@@ -240,8 +244,9 @@ Copy `config.example.json` and edit it:
 | ------------- | --------------------------------------------------------------------------- |
 | `host`/`port` | Address of the web interface and API (use port 80 on the Rpi to open it as `http://favolotto.local`) |
 | `store`       | Folder with the mp3 files and `metadata.json` (created if missing)          |
-| `development` | `true` disables all the hardware (GPIO, LED, NFC, buttons), see below       |
+| `development` | `true` disables GPIO, LED and buttons; the NFC reader becomes optional, see below |
 | `nfc_driver`  | `pn532` or `serial`; must be compiled in (see build tags)                   |
+| `nfc_serial`  | Serial port of the reader, used only with `"nfc_driver": "serial"`: `port` (default `/dev/ttyS0`), `baud_rate` (115200), `data_bits` (8), `parity` (`none`, `odd`, `even`, `mark`, `space`; default `none`), `stop_bits` (1, 1.5 or 2; default 1). Missing keys take the default |
 | `nfc_reset`   | GPIO connected to the reader reset, empty for none                          |
 | `nfc_isp`     | GPIO connected to the reader ISP, kept high; empty for none                 |
 | `btn_pins`    | GPIOs of the buttons (input with pull-up, pressed = low)                    |
@@ -257,9 +262,20 @@ favolotto -config config.json
 
 #### Development mode
 
-With `"development": true` the hardware is not initialized, so the backend runs on any PC (you still need `mpg321` or `mpg123`). The LED colors are printed in the log and you can send commands from the terminal: `p` pause, `r` resume, `s` stop, `v` volume, `1`-`7` LED color.
+With `"development": true` GPIO, LED and buttons are not initialized and the NFC reader is optional, so the backend runs on any PC (you still need `mpg321` or `mpg123`). The LED colors are printed in the log and you can send commands from the terminal: `p` pause, `r` resume, `s` stop, `v` volume, `1`-`7` LED color, `t <id>` simulate reading the NFC tag `<id>`.
 
-`make run` starts the application in development mode at `http://localhost:3000`. To work on the web interface with hot reload, run `make run` and, in another terminal, `make web-dev`: the Vite dev server (`http://localhost:5173`) forwards `/api` to port 3000.
+`make run` starts the application in development mode at `http://localhost:3000`. The web interface has two pages: *Songs* (upload and delete songs) and *Read tags* (the last tags read; a tag without a song can be associated with one click). To work on the web interface with hot reload, run `make run` and, in another terminal, `make web-dev`: the Vite dev server (`http://localhost:5173`) forwards `/api` to port 3000.
+
+#### Fake serial reader
+
+In development mode the NFC driver is optional: if it can not be opened Favolotto logs a warning and goes on, and the reset requests are ignored. To test the serial driver without hardware, `make fake-serial` (it needs `socat`) creates a fake reader on `/tmp/ttyTMP0`, the port in `config.example.json`, and sends each tag ID you type, framed as `$<id>#`:
+
+```sh
+make fake-serial      # terminal 1: start it first, then type e.g. 04a1b2c3 + enter
+make run              # terminal 2
+```
+
+`script/fake_serial /dev/some/port` uses another port.
 
 `NO_WEB=1` skips the npm build: the binary embeds whatever is in `web/dist`, and shows a "not built" page if it is empty.
 
@@ -268,6 +284,7 @@ With `"development": true` the hardware is not initialized, so the backend runs 
 | Method   | Path                    | Description                                                    |
 | -------- | ----------------------- | -------------------------------------------------------------- |
 | `GET`    | `/api/v1/songs`         | List of the songs and their NFC tags                           |
+| `GET`    | `/api/v1/tags`          | Last 50 NFC tags read, newest first, with time (`read_at`) and associated song (`song`, empty if none) |
 | `GET`    | `/api/v1/tags/current`  | Last NFC tag read (reset after 5 seconds without reads)        |
 | `PUT`    | `/api/v1/song`          | Multipart form with `song` (file) and `nfc_tag`: upload a song, replacing the one associated to the tag |
 | `DELETE` | `/api/v1/song`          | JSON body `{"nfc_tag": "..."}`: delete the song of the tag     |

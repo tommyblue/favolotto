@@ -48,6 +48,7 @@ func main() {
 	if err := json.Unmarshal(content, &config); err != nil {
 		log.Fatal("error unmarshalling config file: ", err)
 	}
+	log.Printf("favolotto %s, config file %s", version, *configFlag)
 
 	ctx, end := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer end()

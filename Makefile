@@ -6,6 +6,7 @@
 #   make native                build for this machine
 #   make run                   run in development mode
 #   make web-dev               frontend dev server with hot reload (API on :3000)
+#   make fake-serial           fake serial NFC reader for `make run`
 #   make deploy RPI=pi@host    copy the binary to the Rpi and restart the service
 #
 # Run `make help` for all the targets.
@@ -93,6 +94,10 @@ $(WEB_DIST): $(WEB_DEPS) $(WEB_SRC)
 
 .PHONY: web
 web: $(WEB_DIST) ## Build the web interface into web/dist
+
+.PHONY: fake-serial
+fake-serial: ## Fake serial NFC reader (socat) on /tmp/ttyTMP0, as in config.example.json
+	script/fake_serial
 
 .PHONY: web-dev
 web-dev: $(WEB_DEPS) ## Frontend dev server, proxies /api to `make run`
