@@ -179,23 +179,34 @@ The backend is a Go program in the `backend` folder. It reads the NFC tags, play
 
 #### Build
 
-The NFC drivers are enabled with Go build tags; only the drivers compiled in can be selected in the configuration:
+Everything goes through the `Makefile` in `backend` (`make help` lists the targets):
 
-| Tag          | `nfc_driver` | Notes                                 |
-| ------------ | ------------ | ------------------------------------- |
-| `pn532`      | `pn532`      | Needs libnfc (`libnfc-dev`) and cgo   |
-| `nfc_serial` | `serial`     | Pure Go                               |
+| Command                     | Description                                                          |
+| --------------------------- | -------------------------------------------------------------------- |
+| `make`                      | Cross compile for the Rpi into `bin/favolotto`                       |
+| `make native`               | Build for the current machine (e.g. directly on the Rpi)             |
+| `make run`                  | Run in development mode with `config.example.json` (`CONFIG=...` to change) |
+| `make install`              | On the Rpi: build, install in `/usr/local/bin` and restart the service |
+| `make deploy RPI=pi@host`   | From a PC: cross compile, copy to the Rpi and restart the service    |
+| `make test` / `check` / `lint` | Tests, `go vet` of every driver combination, linters (as in CI)   |
 
-On the Rpi:
+The NFC drivers to compile in are chosen with `NFC` (default `serial`), and only those can be selected in the configuration:
+
+| `NFC`    | `nfc_driver` | Notes                                                     |
+| -------- | ------------ | --------------------------------------------------------- |
+| `serial` | `serial`     | Pure Go, cross compiles without any toolchain             |
+| `pn532`  | `pn532`      | Needs libnfc and cgo                                      |
 
 ```sh
 cd backend
-go build -tags nfc_serial ./cmd/favolotto/   # or -tags pn532, or -tags "pn532 nfc_serial"
+make                       # serial driver, for Rpi Zero (GOARCH=arm GOARM=6)
+make GOARCH=arm64          # 64 bit Raspberry Pi OS
+make NFC="pn532 serial"    # both drivers
 ```
 
-To cross compile from a PC use `make` (see the `Makefile` for `GOARCH`/`GOARM`, the cross compiler and the `BUILD_TAGS`); the binary is written to `backend/bin/favolotto`.
+Cross compiling with `pn532` needs the `arm-linux-gnueabihf-gcc` (or `aarch64-linux-gnu-gcc`) cross compiler and a copy of the Rpi root filesystem with `libnfc-dev`, passed as `SYSROOT=...` (or the `RASPBIAN_ROOTFS` environment variable). Alternatively build it on the Rpi with `make install NFC=pn532`.
 
-`backend/script/deploy` builds on the Rpi, installs the binary in `/usr/local/bin` and restarts the `favolotto` systemd service (see `system/favolotto.service`, which reads the configuration from `/etc/favolotto/config.json`).
+The systemd unit is in `system/favolotto.service` and reads the configuration from `/etc/favolotto/config.json`.
 
 #### Configuration
 
@@ -238,7 +249,7 @@ favolotto -config config.json
 
 With `"development": true` the hardware is not initialized, so the backend runs on any PC (you still need `mpg321` or `mpg123`). The LED colors are printed in the log and you can send commands from the terminal: `p` pause, `r` resume, `s` stop, `v` volume, `1`-`7` LED color.
 
-`backend/script/run` starts the backend in development mode with `config.example.json`; `docker compose up` starts backend and frontend.
+`make run` starts the backend in development mode; `docker compose up` starts backend and frontend.
 
 #### HTTP API
 
