@@ -19,6 +19,7 @@ type Store struct {
 	storePath string
 	data      []Metadata
 	lastNfc   string
+	reads     tagLog
 
 	mu sync.Mutex
 }
@@ -65,12 +66,13 @@ func (s *Store) Run(ctx context.Context) {
 				continue
 			}
 			s.lastNfc = nfc
-			for _, m := range s.data {
-				if m.NfcTag == nfc {
-					log.Printf("NFC tag %s found, playing %s", nfc, m.Name)
-					s.inFname <- filepath.Join(s.storePath, m.Name)
-					break
-				}
+			s.reads.add(nfc, time.Now())
+			if idx := s.findTag(nfc); idx != -1 {
+				name := s.data[idx].Name
+				log.Printf("NFC tag %s found, playing %s", nfc, name)
+				s.inFname <- filepath.Join(s.storePath, name)
+			} else {
+				log.Printf("NFC tag %s has no song", nfc)
 			}
 		}
 	}
@@ -78,6 +80,18 @@ func (s *Store) Run(ctx context.Context) {
 
 func (s *Store) LastNfc() string {
 	return s.lastNfc
+}
+
+// TagReads returns the last NFC reads, newest first, with the song
+// currently associated to each tag.
+func (s *Store) TagReads() []TagRead {
+	reads := s.reads.list()
+	for i := range reads {
+		if idx := s.findTag(reads[i].NfcTag); idx != -1 {
+			reads[i].Song = s.data[idx].Name
+		}
+	}
+	return reads
 }
 
 func (s *Store) putSong(nfcTag, fname string, file multipart.File) error {
