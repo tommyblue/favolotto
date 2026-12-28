@@ -6,7 +6,8 @@
 
 - [Raspberry Pi Zero 2 W](https://www.raspberrypi.com/products/raspberry-pi-zero-2-w/) or [Raspberry Pi Zero W](https://www.raspberrypi.com/products/raspberry-pi-zero-w/)
 - [Keyestudio 5V ReSpeaker 2-Mic Pi HAT V1.0](https://www.keyestudio.com/products/keyestudio-5v-respeaker-2-mic-pi-hat-v10-expansion-board-for-raspberry-pi-3b-4b)
-- PN532 NFC reader
+- NFC reader: PN532 (I2C) or a serial (UART) reader
+- Optional push buttons (pause/volume/...)
 - 3 Watt speaker
 - MicroSD card
 - Power bank
@@ -153,34 +154,100 @@ Waiting for card removing...nfc_initiator_target_is_present: Target Released
 done.
 ```
 
-#### PN7150 module
+#### Serial (UART) reader
 
-Using the shield with the PN7150 follow the [reference guide](https://community.nxp.com/t5/NXP-Designs-Knowledge-Base/Easy-set-up-of-NFC-on-Raspberry-Pi/ta-p/1099034)
+As an alternative to the PN532, Favolotto can use an NFC reader that sends the tag UID over the serial port. The reader must send each tag framed as `$<UID>#` (whitespace around the UID is ignored), at 115200 baud, 8N1, on `/dev/ttyS0`.
 
-The reference code:
+| Reader | Raspberry Pi Zero          |
+| ------ | -------------------------- |
+| VCC    | 3.3V                       |
+| GND    | GND                        |
+| TX     | RXD - GPIO15 (Pin 10)      |
+| RX     | TXD - GPIO14 (Pin 8)       |
+| RESET  | any GPIO, e.g. GPIO4 (Pin 7) |
+| ISP    | any GPIO, e.g. GPIO27 (Pin 13) |
 
+Enable the UART with `sudo raspi-config`, `Interface Options > Serial Port`: answer **No** to the login shell and **Yes** to the serial port hardware, then reboot.
+
+At startup Favolotto pulses the RESET line (high → low → high, 200ms each) and keeps ISP high, so the reader boots in normal mode. Set the pins with `nfc_reset` and `nfc_isp` in the configuration (see below); if `nfc_reset` is empty no reset is done.
+
+To test without hardware, `backend/script/virtual_serial.sh` creates a pair of virtual serial ports (`/tmp/ttyTMP0` and `/tmp/ttyTMP1`) with `socat`.
+
+### Backend
+
+The backend is a Go program in the `backend` folder. It reads the NFC tags, plays the associated mp3 with `mpg321` (or `mpg123`), drives the LEDs of the audio hat and exposes an HTTP API used by the frontend.
+
+#### Build
+
+The NFC drivers are enabled with Go build tags; only the drivers compiled in can be selected in the configuration:
+
+| Tag          | `nfc_driver` | Notes                                 |
+| ------------ | ------------ | ------------------------------------- |
+| `pn532`      | `pn532`      | Needs libnfc (`libnfc-dev`) and cgo   |
+| `nfc_serial` | `serial`     | Pure Go                               |
+
+On the Rpi:
+
+```sh
+cd backend
+go build -tags nfc_serial ./cmd/favolotto/   # or -tags pn532, or -tags "pn532 nfc_serial"
 ```
-git clone https://github.com/NXPNFCLinux/linux_libnfc-nci.git
+
+To cross compile from a PC use `make` (see the `Makefile` for `GOARCH`/`GOARM`, the cross compiler and the `BUILD_TAGS`); the binary is written to `backend/bin/favolotto`.
+
+`backend/script/deploy` builds on the Rpi, installs the binary in `/usr/local/bin` and restarts the `favolotto` systemd service (see `system/favolotto.service`, which reads the configuration from `/etc/favolotto/config.json`).
+
+#### Configuration
+
+Copy `backend/config.example.json` and edit it:
+
+```json
+{
+    "host": "0.0.0.0",
+    "port": 3000,
+    "store": "./store",
+    "development": false,
+    "nfc_driver": "serial",
+    "nfc_reset": "GPIO4",
+    "nfc_isp": "GPIO27",
+    "btn_pins": ["GPIO17", "GPIO12", "GPIO13"],
+    "btn_fn": ["volume", "pause", "stop"]
+}
 ```
 
-In this repo there are some example to use libnfc:
+| Key           | Description                                                                 |
+| ------------- | --------------------------------------------------------------------------- |
+| `host`/`port` | Address of the HTTP API                                                     |
+| `store`       | Folder with the mp3 files and `metadata.json` (created if missing)          |
+| `development` | `true` disables all the hardware (GPIO, LED, NFC, buttons), see below       |
+| `nfc_driver`  | `pn532` or `serial`; must be compiled in (see build tags)                   |
+| `nfc_reset`   | GPIO connected to the reader reset, empty for none                          |
+| `nfc_isp`     | GPIO connected to the reader ISP, kept high; empty for none                 |
+| `btn_pins`    | GPIOs of the buttons (input with pull-up, pressed = low)                    |
+| `btn_fn`      | Command sent when the button at the same index is released: `pause`, `resume`, `stop`, `volume`. Must have the same length as `btn_pins` |
 
+GPIO names are the ones of [periph.io](https://periph.io/): `GPIO4`, `4` or the header pin `P1_7` are all valid. `pause` and `resume` both toggle the playback; `volume` cycles between 20%, 60% and 100%.
+
+Run it with:
+
+```sh
+favolotto -config config.json
 ```
-https://github.com/NXPNFCLinux/linux_libnfc-nci_examples
-```
 
-**Note**: demo and lib needs to have connected the Int pin.
+#### Development mode
 
-#### NFC PN7150 Connection:
+With `"development": true` the hardware is not initialized, so the backend runs on any PC (you still need `mpg321` or `mpg123`). The LED colors are printed in the log and you can send commands from the terminal: `p` pause, `r` resume, `s` stop, `v` volume, `1`-`7` LED color.
 
-![immagine](https://github.com/user-attachments/assets/16267140-17fc-418d-b906-ea131f02a79d)
+`backend/script/run` starts the backend in development mode with `config.example.json`; `docker compose up` starts backend and frontend.
 
-- Signal | Pin No.
-- SDA -> GPIO 2
-- SCL -> GPIO 3
-- Vdd -> 3.3V
-- GND -> GND
-- Int -> GPIO23
+#### HTTP API
+
+| Method   | Path                    | Description                                                    |
+| -------- | ----------------------- | -------------------------------------------------------------- |
+| `GET`    | `/api/v1/songs`         | List of the songs and their NFC tags                           |
+| `GET`    | `/api/v1/tags/current`  | Last NFC tag read (reset after 5 seconds without reads)        |
+| `PUT`    | `/api/v1/song`          | Multipart form with `song` (file) and `nfc_tag`: upload a song, replacing the one associated to the tag |
+| `DELETE` | `/api/v1/song`          | JSON body `{"nfc_tag": "..."}`: delete the song of the tag     |
 
 ### Result
 
