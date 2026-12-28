@@ -4,11 +4,11 @@ RESET=/sys/class/gpio/gpio4/value
 ISP=/sys/class/gpio/gpio27/value
 
 
-if [ -e $ISP ]; then
+if [ ! -e $ISP ]; then
   echo 27 >  /sys/class/gpio/export
 fi
 
-if [ -e $RESET ]; then
+if [ ! -e $RESET ]; then
   echo 4 >  /sys/class/gpio/export
 fi
 
@@ -24,7 +24,7 @@ case $1 in
   ;;
   *)
     echo "Wrong command"
-    exit(1)
+    exit 1
   ;;
 esac
 

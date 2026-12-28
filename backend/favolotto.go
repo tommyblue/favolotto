@@ -89,6 +89,9 @@ func (f *Favolotto) Run(ctx context.Context) error {
 	wg := &sync.WaitGroup{}
 
 	iomap, err := NewIoMap(f.config, rstNfc)
+	if err != nil {
+		log.Fatal("Error creating IO manager: ", err.Error())
+	}
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
