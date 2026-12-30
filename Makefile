@@ -7,7 +7,8 @@
 #   make run                   run in development mode
 #   make web-dev               frontend dev server with hot reload (API on :3000)
 #   make fake-serial           fake serial NFC reader for `make run`
-#   make deploy RPI=pi@host    copy the binary to the Rpi and restart the service
+#   make install               build the Debian package bin/favolotto_<version>_<arch>.deb
+#   make deploy RPI=pi@host    build the package, copy it to the Rpi and install it
 #
 # Run `make help` for all the targets.
 
@@ -32,10 +33,8 @@ CONFIG ?= config.example.json
 # binary embeds whatever is in web/dist.
 NO_WEB ?=
 
-# Deploy: ssh destination and install paths on the Rpi
-RPI         ?= pi@favolotto.local
-INSTALL_BIN ?= /usr/local/bin/$(BINARY)
-SERVICE     ?= favolotto
+# Deploy: ssh destination of the Rpi
+RPI ?= pi@favolotto.local
 
 # ---------------------------------------------------------------------------
 
@@ -74,6 +73,20 @@ CROSS_CGO := CC=$(CC_$(GOARCH)) \
 VERSION := $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 GOBUILD  = go build -trimpath -ldflags="$(LDFLAGS)" -tags "$(TAGS)"
+
+# Debian package. Raspberry Pi OS armhf is ARMv6, as GOARM=6.
+DEB_ARCH_arm   := armhf
+DEB_ARCH_arm64 := arm64
+DEB_ARCH    := $(DEB_ARCH_$(GOARCH))
+# Debian versions must start with a digit and here have no '-'
+DEB_VERSION := $(shell echo '$(VERSION)' | sed -e 's/^v//' -e 's/-/+/g' -e '/^[0-9]/!s/^/0~git/')
+DEB         := $(BUILD_DIR)/$(BINARY)_$(DEB_VERSION)_$(DEB_ARCH).deb
+DEB_DEPENDS := mpg321 | mpg123$(if $(filter pn532,$(NFC)),$(comma) libnfc6)
+DEB_MAINTAINER ?= $(or $(shell git config user.name),favolotto) <$(or $(shell git config user.email),favolotto@localhost)>
+PKG_DIR     := $(BUILD_DIR)/pkg
+PKG_ROOT    := $(PKG_DIR)/root
+PKG_CTRL    := $(PKG_DIR)/control
+TAR_ROOT    := tar --owner=0 --group=0 --numeric-owner --sort=name -czf
 
 WEB_DIR   := web
 WEB_DIST  := $(WEB_DIR)/dist/index.html
@@ -120,14 +133,40 @@ run: $(WEB_BUILD) ## Run in development mode with CONFIG
 	go run -tags "$(TAGS)" $(SRC) -config $(CONFIG)
 
 .PHONY: install
-install: native ## On the Rpi: build, install and restart the service
-	sudo install -m 755 $(OUT) $(INSTALL_BIN)
-	sudo systemctl restart $(SERVICE)
+install: build ## Build the Debian package for the Rpi (bin/*.deb)
+	$(if $(DEB_ARCH),,$(error no Debian architecture for GOARCH=$(GOARCH)))
+	rm -rf $(PKG_DIR)
+	install -Dm755 $(OUT) $(PKG_ROOT)/usr/bin/$(BINARY)
+	install -Dm644 system/favolotto.service $(PKG_ROOT)/usr/lib/systemd/system/favolotto.service
+	install -Dm644 system/config.json $(PKG_ROOT)/etc/favolotto/config.json
+	install -d $(PKG_ROOT)/var/lib/favolotto/store
+	install -d $(PKG_CTRL)
+	install -m755 system/debian/postinst system/debian/prerm system/debian/postrm $(PKG_CTRL)/
+	echo /etc/favolotto/config.json > $(PKG_CTRL)/conffiles
+	printf '%s\n' \
+		'Package: $(BINARY)' \
+		'Version: $(DEB_VERSION)' \
+		'Architecture: $(DEB_ARCH)' \
+		'Maintainer: $(DEB_MAINTAINER)' \
+		"Installed-Size: $$(du -sk $(PKG_ROOT) | cut -f1)" \
+		'Depends: $(DEB_DEPENDS)' \
+		'Section: sound' \
+		'Priority: optional' \
+		'Description: NFC music player for kids' \
+		' Plays the mp3 associated to an NFC tag, with a web interface to manage the songs.' \
+		> $(PKG_CTRL)/control
+	cd $(PKG_ROOT) && $(TAR_ROOT) ../data.tar.gz .
+	cd $(PKG_CTRL) && $(TAR_ROOT) ../control.tar.gz .
+	echo 2.0 > $(PKG_DIR)/debian-binary
+	rm -f $(BUILD_DIR)/$(BINARY)_*.deb
+	cd $(PKG_DIR) && ar rc ../$(notdir $(DEB)) debian-binary control.tar.gz data.tar.gz
+	rm -rf $(PKG_DIR)
+	@echo "package: $(DEB)"
 
 .PHONY: deploy
-deploy: build ## From a PC: cross compile, copy to RPI and restart the service
-	scp $(OUT) $(RPI):/tmp/$(BINARY)
-	ssh $(RPI) 'sudo install -m 755 /tmp/$(BINARY) $(INSTALL_BIN) && rm /tmp/$(BINARY) && sudo systemctl restart $(SERVICE)'
+deploy: install ## From a PC: build the package, copy it to RPI and install it
+	scp $(DEB) $(RPI):/tmp/$(notdir $(DEB))
+	ssh $(RPI) 'sudo apt-get install -y --reinstall /tmp/$(notdir $(DEB)) && rm /tmp/$(notdir $(DEB))'
 
 .PHONY: test
 test: ## Run the tests with all the drivers enabled

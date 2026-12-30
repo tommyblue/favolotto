@@ -1,0 +1,18 @@
+{
+  "host": "0.0.0.0",
+  "port": 80,
+  "store": "/var/lib/favolotto/store",
+  "development": false,
+  "nfc_driver": "serial",
+  "nfc_serial": {
+    "port": "/dev/ttyS0",
+    "baud_rate": 115200,
+    "data_bits": 8,
+    "parity": "none",
+    "stop_bits": 1
+  },
+  "nfc_reset": "GPIO4",
+  "nfc_isp": "GPIO27",
+  "btn_pins": ["GPIO17", "GPIO12", "GPIO13"],
+  "btn_fn": ["volume", "pause", "stop"]
+}

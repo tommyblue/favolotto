@@ -184,7 +184,7 @@ Favolotto is a single Go program: it reads the NFC tags, plays the associated mp
 | `internal/`     | NFC drivers (`pn532`, `nfc_serial`) and LED colors                 |
 | `web/`          | Web interface (Vue + Vite), built into `web/dist` and embedded in the binary |
 | `store/`        | Demo songs and `metadata.json`                                     |
-| `system/`       | systemd unit                                                       |
+| `system/`       | systemd unit, Rpi configuration and Debian package scripts         |
 | `script/`       | Helper scripts for the serial NFC reader                           |
 
 #### Build
@@ -197,8 +197,8 @@ Everything goes through the `Makefile` (`make help` lists the targets). Building
 | `make web`                  | Build only the web interface (`web/dist`), when its sources changed  |
 | `make native`               | Build for the current machine (e.g. directly on the Rpi)             |
 | `make run`                  | Run in development mode with `config.example.json` (`CONFIG=...` to change) |
-| `make install`              | On the Rpi: build, install in `/usr/local/bin` and restart the service (`NO_WEB=1` without npm) |
-| `make deploy RPI=pi@host`   | From a PC: cross compile, copy to the Rpi and restart the service    |
+| `make install`              | Cross compile and build the Debian package `bin/favolotto_<version>_<arch>.deb` |
+| `make deploy RPI=pi@host`   | From a PC: build the package, copy it to the Rpi and install it      |
 | `make test` / `check` / `lint` | Tests, `go vet` of every driver combination, linters (as in CI)   |
 
 The NFC drivers to compile in are chosen with `NFC` (default `serial`), and only those can be selected in the configuration:
@@ -214,9 +214,26 @@ make GOARCH=arm64          # 64 bit Raspberry Pi OS
 make NFC="pn532 serial"    # both drivers
 ```
 
-Cross compiling with `pn532` needs the `arm-linux-gnueabihf-gcc` (or `aarch64-linux-gnu-gcc`) cross compiler and a copy of the Rpi root filesystem with `libnfc-dev`, passed as `SYSROOT=...` (or the `RASPBIAN_ROOTFS` environment variable). Alternatively build it on the Rpi with `make install NFC=pn532` (it needs npm too; or run `make web` on a PC, copy `web/dist` and add `NO_WEB=1`).
+Cross compiling with `pn532` needs the `arm-linux-gnueabihf-gcc` (or `aarch64-linux-gnu-gcc`) cross compiler and a copy of the Rpi root filesystem with `libnfc-dev`, passed as `SYSROOT=...` (or the `RASPBIAN_ROOTFS` environment variable). Alternatively build it on the Rpi with `make native NFC=pn532` (it needs npm too; or run `make web` on a PC, copy `web/dist` and add `NO_WEB=1`).
 
-The systemd unit is in `system/favolotto.service` and reads the configuration from `/etc/favolotto/config.json`.
+#### Debian package
+
+`make install` builds `bin/favolotto_<version>_<arch>.deb` (`armhf`, or `arm64` with `GOARCH=arm64`; the version comes from `git describe`). It needs only `tar` and `ar`, not `dpkg`. Copy it to the Rpi and install it with:
+
+```sh
+sudo apt install ./favolotto_<version>_armhf.deb
+```
+
+or do both from the PC with `make deploy RPI=pi@host`. The package contains:
+
+| Path                                     | Content                                                   |
+| ---------------------------------------- | --------------------------------------------------------- |
+| `/usr/bin/favolotto`                     | The binary                                                |
+| `/usr/lib/systemd/system/favolotto.service` | systemd unit, enabled and restarted at every install   |
+| `/etc/favolotto/config.json`             | Configuration, from `system/config.json`; kept on upgrade if edited |
+| `/var/lib/favolotto/store`               | Songs and `metadata.json`                                 |
+
+It depends on `mpg321` (or `mpg123`), plus `libnfc6` when built with `NFC=pn532`. If you installed favolotto by hand before, remove `/usr/local/bin/favolotto` and any `/etc/systemd/system/favolotto.service`, which would override the packaged unit.
 
 #### Configuration
 

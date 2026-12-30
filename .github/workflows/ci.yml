@@ -49,7 +49,7 @@ jobs:
         run: |
           make web
           make native NFC="pn532 serial"
-          make build NFC=serial
+          make install NFC=serial
 
       - name: Testing
         run: make test
