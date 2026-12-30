@@ -1,2 +1,8 @@
 credentials.h
-backend/.envrc
+.envrc
+/favolotto
+/bin/
+# frontend build, embedded in the binary (web/dist/.gitkeep keeps the embed pattern valid)
+/web/dist/*
+!/web/dist/.gitkeep
+/store

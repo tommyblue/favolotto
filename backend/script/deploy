@@ -1,7 +1,0 @@
-#!/bin/bash
-
-cd "$(dirname "$0")/.." || exit 1
-
-go build -tags pn532 ./cmd/favolotto/
-sudo mv favolotto /usr/local/bin/favolotto
-sudo systemctl restart favolotto
